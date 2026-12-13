@@ -1,9 +1,15 @@
 import { action, mutation, query } from './_generated/server';
 import { ConvexError, v } from 'convex/values';
 
-// --- CloudApi `cloudMachines` namespace (11 public functions — managed Cloud Machines disabled in self-hosted mode) ---
+// --- CloudApi `cloudMachines` namespace (12 public functions — managed Cloud Machines disabled in self-hosted mode) ---
 
 const cloudMachineShapeValidator = v.union(v.literal('m-4'), v.literal('m-8'), v.literal('b-16'));
+const wakeMilestoneValidator = v.union(
+  v.literal('ensure_awake_returned'),
+  v.literal('daemon_online'),
+  v.literal('turn_processing'),
+  v.literal('first_assistant_content')
+);
 
 function cloudMachinesUnavailable(): never {
   throw new ConvexError({
@@ -60,6 +66,15 @@ export const startProvision = action({
 export const ensureAwake = action({
   args: { workspaceId: v.string(), lodyMachineId: v.string() },
   handler: async () => cloudMachinesUnavailable(),
+});
+
+export const reportWakeClientMilestone = mutation({
+  args: {
+    receipt: v.string(),
+    milestone: wakeMilestoneValidator,
+    elapsedMs: v.number(),
+  },
+  handler: async () => null,
 });
 
 export const updateSpec = action({

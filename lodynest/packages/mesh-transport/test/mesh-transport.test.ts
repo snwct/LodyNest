@@ -17,12 +17,13 @@ import {
   isInboundConnectionAllowed,
   isSafePublicProbeTarget,
   MeshDirectPeerServer,
+  MeshFrameLink,
   MeshPeerRouter,
   MeshRelayClient,
   MeshRelayServer,
   resolveMeshConnectionPlan,
   validateMeshConnectionAddressConfig,
-  type MeshFrameLink,
+  type MeshFrameEndpoint,
 } from '../src/index.ts';
 
 function createLoopbackTlsServer(
@@ -525,4 +526,70 @@ test('Mesh connection address policy defaults to LAN-only, validates Tailscale/P
   assert.ok(fullPlan.sanIps.includes('192.168.1.10'));
   assert.ok(fullPlan.sanDns.includes('my-mac.tail123.ts.net'));
   assert.ok(fullPlan.sanDns.includes('mesh.example.com'));
+});
+
+test('MeshFrameLink renews silence timeout on rpc_progress frames and still rejects on true silence', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: string[] = [];
+  const messageListeners = new Set<(jsonText: string) => void>();
+  const closeListeners = new Set<() => void>();
+  const endpoint: MeshFrameEndpoint = {
+    isOpen: true,
+    send(text) {
+      sent.push(text);
+    },
+    close() {},
+    onMessage(listener) {
+      messageListeners.add(listener);
+      return () => messageListeners.delete(listener);
+    },
+    onClose(listener) {
+      closeListeners.add(listener);
+      return () => closeListeners.delete(listener);
+    },
+  };
+  const deliver = (frame: Record<string, unknown>) => {
+    const raw = JSON.stringify(frame);
+    for (const listener of messageListeners) listener(raw);
+  };
+
+  const link = new MeshFrameLink({
+    remoteDeviceId: 'dev-remote',
+    kind: 'direct',
+    endpoint,
+    heartbeatIntervalMs: 0,
+  });
+
+  try {
+    const progressEvents: unknown[] = [];
+    const reqPromise = link.request<{ done: boolean }>(
+      'cli/session-control/send',
+      { message: { type: 'machine/acp-binary-install' } },
+      {
+        requestId: 'req-stream-1',
+        timeoutMs: 1_000,
+        onProgress: (data) => progressEvents.push(data),
+      }
+    );
+
+    // Advance 800ms x 3 with progress frames in between (2400ms total > 1000ms initial timeout)
+    t.mock.timers.tick(800);
+    deliver({ t: 'rpc_progress', requestId: 'req-stream-1', seq: 1, data: { percent: 30 } });
+    t.mock.timers.tick(800);
+    deliver({ t: 'rpc_progress', requestId: 'req-stream-1', seq: 2, data: { percent: 70 } });
+    t.mock.timers.tick(800);
+    deliver({ t: 'rpc_res', requestId: 'req-stream-1', ok: true, result: { done: true } });
+
+    const res = await reqPromise;
+    assert.deepEqual(res, { done: true });
+    assert.equal(progressEvents.length, 2);
+
+    // True silence exceeding timeoutMs must still reject deterministically
+    const silentPromise = link.request('cli/session-control/send', {}, { requestId: 'req-silent', timeoutMs: 1_000 });
+    t.mock.timers.tick(1_001);
+    await assert.rejects(() => silentPromise, /Mesh RPC timeout/);
+  } finally {
+    link.close();
+    t.mock.timers.reset();
+  }
 });

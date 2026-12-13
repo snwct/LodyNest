@@ -2354,3 +2354,140 @@ test('T12: Upstream Machine RPC action classification for agent-config, git-host
   assert.equal(classifySameAccountMachineRpcAction('sorbet/credentials-list', { params: {} }), 'read');
   assert.equal(classifySameAccountMachineRpcAction('sorbet/credentials-set', { params: {} }), 'execute');
 });
+
+test('T13: Upstream session-control timeout budgets, binary-status read classification, and includeRuntimeUpdate / includeDisplayNames pass-through', async () => {
+  const { resolveMeshSessionControlTimeoutMs } = await import('../src/local-cli-bridge.ts');
+
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'machine/acp-capabilities-refresh', readModelOptions: true }),
+    1_610_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'machine/acp-binary-install', agentType: 'codex' }),
+    300_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'machine/acp-authenticate', agentType: 'claude' }),
+    300_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'session/file-send-local' }),
+    120_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'machine/provider-rate-limits-refresh' }),
+    60_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({
+      type: 'session/history-subscription',
+      subscription: { action: 'open' },
+    }),
+    60_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({
+      type: 'session/history-subscription',
+      subscription: { action: 'close' },
+    }),
+    30_000
+  );
+  assert.equal(
+    resolveMeshSessionControlTimeoutMs({ type: 'machine/acp-binary-status', includeRuntimeUpdate: true }),
+    30_000
+  );
+
+  // Verify `machine/acp-binary-status` (includeRuntimeUpdate) & `local-project/list-skills` (includeDisplayNames)
+  // pass verbatim over the Web Bridge -> Local CLI adapter seam.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lodynest-web-t13-'));
+  const seenSessionControl: Record<string, unknown>[] = [];
+  const seenProjectControl: Record<string, unknown>[] = [];
+  const node = new LodyNestMeshNode({
+    dataDir: path.join(tmpDir, 'node-t13'),
+    localHostAdapter: {
+      ...createFakeCliAdapter({
+        machineId: 'mach-t13',
+        workspaces: [{ workspaceId: 'lw_t13', name: 'T13 WS', slug: 't13' }],
+        sessionsByWs: {},
+      }),
+      async sendRawSessionControl(request, onResponse) {
+        seenSessionControl.push(request);
+        const reply = {
+          type: 'machine/acp-binary-status_response',
+          machineId: 'mach-t13',
+          agentType: request.agentType,
+          success: true,
+          status: 'installed',
+          version: '1.2.0',
+          ...(request.includeRuntimeUpdate
+            ? { runtimeUpdate: { targetVersion: '1.3.0', phase: 'available' } }
+            : {}),
+        };
+        onResponse?.(reply);
+        return { ok: true, responses: [reply] };
+      },
+      async sendRawLocalProjectControl(request) {
+        seenProjectControl.push(request);
+        return {
+          ok: true,
+          type: request.type,
+          result: {
+            skills: [
+              {
+                id: 'skill-1',
+                name: 'review',
+                ...(request.includeDisplayNames ? { displayName: '代码审查' } : {}),
+                scope: 'project',
+              },
+            ],
+          },
+        };
+      },
+    },
+  });
+
+  try {
+    await node.createNetwork({ mode: 'personal', port: 0, listenHost: '127.0.0.1' });
+    const client = node.webBridgeServer!.attachInProcessClient(() => {});
+    try {
+      const statusRes = (await client.invoke('sessionControl.send', [
+        {
+          requestId: 'req-bin-1',
+          message: {
+            type: 'machine/acp-binary-status',
+            machineId: 'mach-t13',
+            workspaceId: 'lw_t13',
+            agentType: 'codex',
+            includeRuntimeUpdate: true,
+          },
+        },
+      ])) as { ok: boolean; responses: Array<Record<string, unknown>> };
+      assert.equal(statusRes.ok, true);
+      assert.equal(seenSessionControl[0]?.includeRuntimeUpdate, true);
+      assert.deepEqual(statusRes.responses[0]?.runtimeUpdate, {
+        targetVersion: '1.3.0',
+        phase: 'available',
+      });
+
+      const skillsRes = (await client.invoke('localProjects.control', [
+        {
+          type: 'local-project/list-skills',
+          machineId: 'mach-t13',
+          workspaceId: 'lw_t13',
+          localProjectId: 'proj-1',
+          skillDirs: ['.agents/skills'],
+          includeDisplayNames: true,
+        },
+      ])) as { ok: boolean; result: { skills: Array<{ name: string; displayName?: string }> } };
+      assert.equal(skillsRes.ok, true);
+      assert.equal(seenProjectControl[0]?.includeDisplayNames, true);
+      assert.equal(skillsRes.result.skills[0]?.displayName, '代码审查');
+    } finally {
+      client.dispose();
+    }
+  } finally {
+    await node.stop();
+    node.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

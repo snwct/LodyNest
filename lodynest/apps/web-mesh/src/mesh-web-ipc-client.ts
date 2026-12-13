@@ -111,33 +111,66 @@ function handleLocalBrowserChannel(channel: string, args: unknown[]): { handled:
     };
   }
   if (channel === 'image.copyToClipboard') {
-    const payload = (args[0] ?? {}) as { dataUrl?: string };
+    const payload = (args[0] ?? {}) as { dataUrl?: string; pngBytes?: ArrayBuffer | Uint8Array };
     return {
       handled: true,
       value: (async () => {
-        if (payload.dataUrl && navigator.clipboard && 'ClipboardItem' in window) {
-          const res = await fetch(payload.dataUrl);
-          const blob = await res.blob();
-          await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-          return { ok: true };
+        if (navigator.clipboard && 'ClipboardItem' in window) {
+          let blob: Blob | null = null;
+          if (payload.pngBytes) {
+            const bytes =
+              payload.pngBytes instanceof Uint8Array
+                ? new Uint8Array(payload.pngBytes)
+                : new Uint8Array(payload.pngBytes);
+            blob = new Blob([bytes], { type: 'image/png' });
+          } else if (payload.dataUrl) {
+            const res = await fetch(payload.dataUrl);
+            blob = await res.blob();
+          }
+          if (blob) {
+            await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+            return { ok: true };
+          }
         }
         return { ok: false, error: 'clipboard_unavailable' };
       })(),
     };
   }
   if (channel === 'image.saveToFile' || channel === 'image.saveAs') {
-    const payload = (args[0] ?? {}) as { dataUrl?: string; filename?: string; defaultFilename?: string };
+    const payload = (args[0] ?? {}) as {
+      dataUrl?: string;
+      bytes?: ArrayBuffer | Uint8Array;
+      fileName?: string;
+      filename?: string;
+      defaultFilename?: string;
+    };
     return {
       handled: true,
       value: (async () => {
-        if (!payload.dataUrl) return { canceled: true };
+        let href = payload.dataUrl ?? '';
+        let objectUrl: string | null = null;
+        if (!href && payload.bytes) {
+          const bytes =
+            payload.bytes instanceof Uint8Array
+              ? new Uint8Array(payload.bytes)
+              : new Uint8Array(payload.bytes);
+          objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+          href = objectUrl;
+        }
+        if (!href) return { saved: false, canceled: true };
         const a = document.createElement('a');
-        a.href = payload.dataUrl;
-        a.download = payload.filename || payload.defaultFilename || 'image.png';
+        a.href = href;
+        a.download = payload.fileName || payload.filename || payload.defaultFilename || 'image.png';
         document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return { canceled: false };
+        try {
+          a.click();
+        } finally {
+          a.remove();
+          if (objectUrl) {
+            window.setTimeout(() => URL.revokeObjectURL(objectUrl!), 1_000);
+          }
+        }
+        return { saved: true, canceled: false };
       })(),
     };
   }
@@ -314,6 +347,37 @@ function handleLocalBrowserChannel(channel: string, args: unknown[]): { handled:
   return { handled: false };
 }
 
+function resolveWebMeshInvokeTimeoutMs(channel: string, args: unknown[]): number | undefined {
+  if (channel === 'sessionControl.send') {
+    const payload = args[0] as { message?: { type?: unknown; subscription?: { action?: unknown } } } | undefined;
+    const msgType = typeof payload?.message?.type === 'string' ? payload.message.type : '';
+    switch (msgType) {
+      case 'machine/acp-capabilities-refresh':
+        return 1_620_000;
+      case 'machine/acp-authenticate':
+      case 'machine/acp-binary-install':
+        return 310_000;
+      case 'session/image-prepare-local':
+      case 'session/attachment-prepare':
+      case 'session/file-send-local':
+        return 130_000;
+      case 'machine/provider-rate-limits-refresh':
+        return 70_000;
+      case 'session/history-subscription':
+        return payload?.message?.subscription?.action === 'open' ? 70_000 : undefined;
+      default:
+        return undefined;
+    }
+  }
+  if (channel === 'machineRpc.send') {
+    const req = args[0] as { timeoutMs?: unknown } | undefined;
+    if (typeof req?.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0) {
+      return req.timeoutMs + 5_000;
+    }
+  }
+  return undefined;
+}
+
 const virtualBridge: LodyIpcInvokeBridge = {
   invoke: async (channel: string, ...args: unknown[]) => {
     if (isDisabledChannel(channel)) {
@@ -321,7 +385,8 @@ const virtualBridge: LodyIpcInvokeBridge = {
     }
     const local = handleLocalBrowserChannel(channel, args);
     if (local.handled) return await local.value;
-    return await getMeshWebBridgeClient().invoke(channel, args);
+    const timeoutMs = resolveWebMeshInvokeTimeoutMs(channel, args);
+    return await getMeshWebBridgeClient().invoke(channel, args, timeoutMs);
   },
 };
 

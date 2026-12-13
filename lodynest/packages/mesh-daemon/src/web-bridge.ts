@@ -6,7 +6,10 @@ import {
   type MinimalWebSocket,
 } from '../../mesh-transport/src/index.ts';
 import type { MeshWebBridgeHandler } from './center-server.ts';
-import type { LocalDataPlaneHandle } from './local-cli-bridge.ts';
+import {
+  resolveMeshSessionControlTimeoutMs,
+  type LocalDataPlaneHandle,
+} from './local-cli-bridge.ts';
 import type { WebSessionRow } from './storage.ts';
 
 export interface UnifiedWorkspaceRoute {
@@ -990,7 +993,7 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
         onProgress: (chunk) => {
           this.pushToClient(client, 'sessionControl.response', { requestId, response: chunk });
         },
-        timeoutMs: 30_000,
+        timeoutMs: resolveMeshSessionControlTimeoutMs(unwrappedMsg),
       });
     }
 
