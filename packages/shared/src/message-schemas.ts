@@ -1676,6 +1676,7 @@ export const MachineAcpBinaryStatusRequestSchema = z
     machineId: MachineIdSchema,
     workspaceId: WorkspaceIdSchema,
     agentType: SharedTrimmedNonEmptyStringSchema,
+    includeRuntimeUpdate: z.literal(true).optional(),
   })
   .strict();
 
@@ -1697,6 +1698,21 @@ export const MachineAcpBinaryStatusResponseSchema = z
     platformArch: SharedOptionalStringSchema,
     installPath: SharedOptionalStringSchema,
     version: SharedOptionalStringSchema,
+    runtimeUpdate: z
+      .object({
+        targetVersion: SharedTrimmedNonEmptyStringSchema,
+        phase: z.enum([
+          'available',
+          'downloading',
+          'verifying',
+          'extracting',
+          'publishing',
+          'failed',
+        ]),
+        percent: z.number().min(0).max(100).optional(),
+      })
+      .strict()
+      .optional(),
     current: SharedOptionalStringSchema,
     required: SharedOptionalStringSchema,
     error: SharedOptionalStringSchema,
@@ -2768,6 +2784,7 @@ export const LocalProjectListSkillsRequestSchema = z
     localProjectId: LocalProjectIdSchema,
     skillDirs: z.array(SharedTrimmedNonEmptyStringSchema),
     knownFingerprint: SharedOptionalStringSchema,
+    includeDisplayNames: z.boolean().optional(),
     requestedByUserId: z.string().trim().min(1).optional(),
   })
   .strict();
@@ -2779,6 +2796,7 @@ export const LocalProjectListGlobalSkillsRequestSchema = z
     machineId: MachineIdSchema,
     workspaceId: WorkspaceIdSchema,
     knownFingerprint: SharedOptionalStringSchema,
+    includeDisplayNames: z.boolean().optional(),
     requestedByUserId: z.string().trim().min(1).optional(),
   })
   .strict();
@@ -2975,6 +2993,7 @@ const ProjectSkillSchema = z
   .object({
     id: SharedStringSchema,
     name: SharedStringSchema,
+    displayName: SharedOptionalStringSchema,
     description: SharedOptionalStringSchema,
     version: SharedOptionalStringSchema,
     author: SharedOptionalStringSchema,
