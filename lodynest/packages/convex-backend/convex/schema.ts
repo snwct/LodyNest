@@ -45,6 +45,7 @@ export default defineSchema({
     status: v.union(
       v.literal('pending'),
       v.literal('claimed'),
+      v.literal('registered'),
       v.literal('exchanged'),
       v.literal('cancelled'),
       v.literal('expired')
@@ -68,7 +69,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index('by_workspace', ['workspaceId'])
-    .index('by_workspace_machine', ['workspaceId', 'machineId']),
+    .index('by_workspace_machine', ['workspaceId', 'machineId'])
+    .index('by_machineId', ['machineId']),
 
   machineSessionAccess: defineTable({
     workspaceId: v.string(),
@@ -80,7 +82,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index('by_workspace_machine', ['workspaceId', 'machineId'])
-    .index('by_workspace_machine_session', ['workspaceId', 'machineId', 'sessionId']),
+    .index('by_workspace_machine_session', ['workspaceId', 'machineId', 'sessionId'])
+    .index('by_machineId', ['machineId']),
 
   localProjects: defineTable({
     workspaceId: v.string(),
@@ -91,7 +94,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index('by_workspace', ['workspaceId'])
-    .index('by_workspace_machine_project', ['workspaceId', 'machineId', 'localProjectId']),
+    .index('by_workspace_machine_project', ['workspaceId', 'machineId', 'localProjectId'])
+    .index('by_machineId', ['machineId']),
 
   // --- Usage, Prompt Shortcuts, Session Sharing, Notifications, Activity & Settings ---
   userSettings: defineTable({

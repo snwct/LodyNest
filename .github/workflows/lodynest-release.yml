@@ -67,7 +67,7 @@ jobs:
           node-version: ${{ env.SEA_NODE_VERSION }}
 
       - name: Install CRDT test runtime (loro-crdt & flock-wasm)
-        run: npm install --no-save --prefix "$RUNNER_TEMP/crdt-test-deps" loro-crdt@1.20.0 @loro-dev/flock-wasm@0.5.0
+        run: npm install --no-save --prefix "$RUNNER_TEMP/crdt-test-deps" loro-crdt@1.21.1 @loro-dev/flock-wasm@0.5.0
 
       - name: Run contract checks & tests
         working-directory: lodynest

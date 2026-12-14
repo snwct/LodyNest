@@ -183,6 +183,9 @@ function handleLocalBrowserChannel(channel: string, args: unknown[]): { handled:
   if (channel === 'cli.getAutoStartEnabled') {
     return { handled: true, value: Promise.resolve({ enabled: false }) };
   }
+  if (channel === 'cli.getDisabledLocalMachineId') {
+    return { handled: true, value: Promise.resolve(null) };
+  }
   if (channel === 'cli.getOutputBacklog') {
     return { handled: true, value: Promise.resolve([]) };
   }

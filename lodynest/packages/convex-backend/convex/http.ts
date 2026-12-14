@@ -226,7 +226,7 @@ http.route({
     const keys = await ctx.runQuery(internal.lib.cliHttp.listCliApiKeys, {
       userId: caller.userId,
     });
-    return jsonResponse({ keys }, 200);
+    return jsonResponse({ records: keys, keys }, 200);
   }),
 });
 
@@ -243,7 +243,7 @@ http.route({
       userId: caller.userId,
       keyId,
     });
-    return jsonResponse(res, 200);
+    return jsonResponse(res, res.revoked ? 200 : 404);
   }),
 });
 

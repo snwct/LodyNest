@@ -106,6 +106,7 @@ const DISABLED_WEB_IPC_PREFIXES = [
   'e2ee.',
   'auth.',
   'storageGuard.',
+  'syncLogs.',
 ];
 
 const DISABLED_WEB_IPC_EXACT = new Set([
@@ -113,9 +114,12 @@ const DISABLED_WEB_IPC_EXACT = new Set([
   'app.revealLocalPath',
   'app.openInIde',
   'app.relaunchForNativeEngine',
+  'app.relaunchForAppServerCutover',
   'app.revealTodayWindow',
   'app.updateTodayCompanion',
   'app.setActiveTodayWorkspace',
+  'app.prepareDetachedPanelWindow',
+  'app.updateDetachedPanelWindow',
   'app.setWindowWarmup',
   'app.setPreventSleepEnabled',
   'app.setGlobalShortcutsSuspended',
@@ -1123,6 +1127,7 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
 
     // 7. Benign UI shell IPCs
     if (channel === 'cli.getAutoStartEnabled') return { enabled: false };
+    if (channel === 'cli.getDisabledLocalMachineId') return null;
     if (channel === 'cli.getOutputBacklog') return [];
     if (channel === 'app.getDefaultLinkHandler') return { isDefault: false };
     if (channel === 'app.setDefaultLinkHandler') return { requested: false, isDefault: false };
@@ -1131,7 +1136,55 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
     }
     if (channel === 'app.setAppIcon') return { ok: false };
     if (channel === 'app.getNativeEngineSwitch') {
-      return { supported: false, enabled: false, effective: false, needsRelaunch: false };
+      return {
+        enabled: false,
+        source: 'default',
+        setting: null,
+        settingAvailable: false,
+        nextSource: 'default',
+        restartRequired: false,
+      };
+    }
+    if (channel === 'app.getAppServerCutoverSwitch' || channel === 'app.setAppServerCutoverEnabled') {
+      return {
+        enabled: false,
+        source: 'default',
+        setting: null,
+        settingAvailable: false,
+        nextSource: 'default',
+        restartRequired: false,
+        modules: {
+          workspaceMeta: false,
+          roostSessions: false,
+          todayBridge: false,
+          e2eeRuntime: false,
+        },
+      };
+    }
+    if (channel === 'app.getAppServerBridgeStatus') {
+      return {
+        cutoverEnabled: false,
+        active: false,
+        bridgeReady: false,
+        hostControlActive: false,
+        accountEpoch: 0,
+        workspaceEpoch: 0,
+        source: 'default',
+        modules: {
+          workspaceMeta: false,
+          roostSessions: false,
+          todayBridge: false,
+          e2eeRuntime: false,
+        },
+        ownership: 'none',
+        serverInstanceId: null,
+        connectionEpoch: null,
+        upgradeState: 'idle',
+        upgradeMessage: null,
+        activeAgentTurns: null,
+        runningServerVersion: null,
+        targetServerVersion: null,
+      };
     }
     if (channel === 'app.reportNativeEngineRemote') return { ok: true };
     if (channel === 'app.getWindowWarmup') return { enabled: false };
@@ -1254,7 +1307,9 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
         ...(opts.maxFiles !== undefined ? { maxFiles: opts.maxFiles } : {}),
       });
       if (!res.ok) {
-        if (res.error === 'daemon_unavailable') throw new Error('cli_not_running');
+        if (res.error === 'daemon_unavailable' || res.error === 'local_agent_disabled') {
+          throw new Error('cli_not_running');
+        }
         throw new Error(String(res.message ?? res.error ?? 'Failed to list project files'));
       }
       return res.type === 'local-project/list-files' && 'result' in res ? res.result : res;
@@ -1273,7 +1328,9 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
         ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       });
       if (!res.ok) {
-        if (res.error === 'daemon_unavailable') throw new Error('cli_not_running');
+        if (res.error === 'daemon_unavailable' || res.error === 'local_agent_disabled') {
+          throw new Error('cli_not_running');
+        }
         throw new Error(String(res.message ?? res.error ?? 'Failed to list project directory'));
       }
       return res.type === 'local-project/list-dir' && 'result' in res ? res.result : res;
@@ -1372,7 +1429,9 @@ export class MeshWebBridge implements MeshWebBridgeHandler {
         ...(opts.maxFiles !== undefined ? { maxFiles: opts.maxFiles } : {}),
       });
       if (!res.ok) {
-        if (res.error === 'daemon_unavailable') throw new Error('cli_not_running');
+        if (res.error === 'daemon_unavailable' || res.error === 'local_agent_disabled') {
+          throw new Error('cli_not_running');
+        }
         throw new Error(String(res.message ?? res.error ?? 'Failed to list worktree files'));
       }
       return res.type === 'worktree/list-files' && 'result' in res ? res.result : res;

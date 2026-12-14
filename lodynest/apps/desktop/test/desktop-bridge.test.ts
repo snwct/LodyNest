@@ -723,6 +723,24 @@ test('selfhost-daemon-installation builds LodyNest pairing commands and routes L
   assert.equal(withToken.windowsCommand, "lodynest cloud pair --token 'tok_abc123'; lodynest start");
   assert.equal(withToken.command.includes('lody.ai'), false);
 
+  const withE2eeOffer = buildDaemonInstallCommands({ e2eeOffer: 'eyJ2ZXJzaW9uIjoyfQ_abc-123' });
+  assert.equal(
+    withE2eeOffer.command,
+    "lodynest machine pair --offer 'eyJ2ZXJzaW9uIjoyfQ_abc-123'"
+  );
+  assert.equal(
+    withE2eeOffer.windowsCommand,
+    "lodynest machine pair --offer 'eyJ2ZXJzaW9uIjoyfQ_abc-123'"
+  );
+  assert.throws(
+    () => buildDaemonInstallCommands({ auth: 'tok_abc123', e2eeOffer: 'eyJ2ZXJzaW9uIjoyfQ' }),
+    /Invalid encrypted machine pairing command/
+  );
+  assert.throws(
+    () => buildDaemonInstallCommands({ e2eeOffer: 'bad offer!' }),
+    /Invalid encrypted machine pairing command/
+  );
+
   const generic = buildDaemonInstallCommands();
   assert.ok(generic.command.includes('lodynest cloud connect'));
   assert.ok(LODYNEST_SERVER_QUICKSTART_COMMAND.includes('lodynest server init'));

@@ -2491,3 +2491,83 @@ test('T13: Upstream session-control timeout budgets, binary-status read classifi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('T14: Upstream local-agent disabled IPC, local_agent_disabled error mapping, and file/download-chunk RPC pass-through', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lodynest-web-t14-'));
+  const seenRpc: Record<string, unknown>[] = [];
+  const node = new LodyNestMeshNode({
+    dataDir: path.join(tmpDir, 'node-t14'),
+    localHostAdapter: {
+      ...createFakeCliAdapter({
+        machineId: 'mach-t14',
+        workspaces: [{ workspaceId: 'lw_t14', name: 'T14 WS', slug: 't14' }],
+        sessionsByWs: {},
+      }),
+      async sendRawLocalProjectControl(request) {
+        return {
+          ok: false,
+          type: request.type,
+          error: 'local_agent_disabled',
+          message: 'The local agent is turned off.',
+        };
+      },
+      async sendRawMachineRpc(request) {
+        seenRpc.push(request);
+        if (request.method === 'file/download-chunk') {
+          return {
+            status: 'ok',
+            offset: 0,
+            sizeBytes: 4,
+            revision: 'rev-1',
+            data: Buffer.from('test').toString('base64'),
+          };
+        }
+        return { status: 'ok' };
+      },
+    },
+  });
+
+  try {
+    await node.createNetwork({ mode: 'personal', port: 0, listenHost: '127.0.0.1' });
+    const client = node.webBridgeServer!.attachInProcessClient(() => {});
+    try {
+      assert.equal(await client.invoke('cli.getDisabledLocalMachineId'), null);
+      const cutover = (await client.invoke('app.getAppServerCutoverSwitch')) as { enabled: boolean };
+      assert.equal(cutover.enabled, false);
+      const bridgeStatus = (await client.invoke('app.getAppServerBridgeStatus')) as { active: boolean };
+      assert.equal(bridgeStatus.active, false);
+      await assert.rejects(() => client.invoke('syncLogs.export'), /disabled in LodyNest Web/i);
+
+      await assert.rejects(
+        () => client.invoke('localProjects.listFiles', ['lw_t14', 'proj-1']),
+        /cli_not_running/
+      );
+      await assert.rejects(
+        () => client.invoke('localProjects.listDir', ['lw_t14', 'proj-1', 'src']),
+        /cli_not_running/
+      );
+      await assert.rejects(
+        () => client.invoke('localProjects.listSessionWorktreeFiles', ['org/repo', 'sess_1']),
+        /cli_not_running/
+      );
+
+      const chunk = (await client.invoke('machineRpc.send', [
+        {
+          workspaceId: 'lw_t14',
+          machineId: 'mach-t14',
+          method: 'file/download-chunk',
+          params: { sessionId: 'sess_1', path: 'large.pdf', offset: 0 },
+        },
+      ])) as { status: string; sizeBytes: number };
+      assert.equal(chunk.status, 'ok');
+      assert.equal(chunk.sizeBytes, 4);
+      assert.equal(seenRpc[0]?.method, 'file/download-chunk');
+    } finally {
+      client.dispose();
+    }
+  } finally {
+    await node.stop();
+    node.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

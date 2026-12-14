@@ -1153,6 +1153,8 @@ const CROSS_ACCOUNT_READ_MACHINE_RPC_METHODS = new Set(['session/history-read', 
 const CROSS_ACCOUNT_HOST_FILES_READ_MACHINE_RPC_METHODS = new Set([
   'file/preview',
   'file/download',
+  'file/download-chunk',
+  'file/list-dir',
   'code-collab/diff',
   'code-collab/get-diff',
   'code-collab/list-files',

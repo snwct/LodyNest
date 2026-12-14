@@ -14,10 +14,16 @@ export const getRequest = query({
       .withIndex('by_requestId', (q) => q.eq('requestId', args.requestId))
       .first();
     if (!row || row.userId !== user.userId) return null;
+    const normalizedStatus =
+      row.status === 'exchanged'
+        ? ('registered' as const)
+        : Date.now() > row.expiresAt && row.status === 'pending'
+          ? ('expired' as const)
+          : row.status;
     return {
       id: row.requestId,
       workspaceId: row.workspaceId,
-      status: Date.now() > row.expiresAt && row.status === 'pending' ? 'expired' : row.status,
+      status: normalizedStatus,
       machineId: row.machineId,
       machineName: row.machineName,
       expiresAt: row.expiresAt,
