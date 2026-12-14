@@ -212,6 +212,7 @@ vi.mock('../src/components/mobile/mobile-home-screen', () => ({
   ),
 }));
 import { ChatLanding } from '../src/components/chat/chat-landing';
+import { MachinePairingHost } from '../src/components/chat/use-machine-pairing-flow';
 import * as cliApiKey from '../src/lib/cli-api-key';
 import { TodayConvertDialog } from '../src/components/today/today-convert-dialog';
 import { TodayMobileContext } from '../src/components/today/outline.stylex';
@@ -253,6 +254,14 @@ function SidebarReadAccessProbe() {
   const access = useVisibleSessionMetas();
   return <output data-read-only-ids>{JSON.stringify([...access.historyOnlySessionIds])}</output>;
 }
+
+/** Chat landing plus the workspace-level host that owns the Connect machine dialog. */
+const landingWithPairingHost = () => (
+  <>
+    <ChatLanding workspaceSlug={TOUR_WORKSPACE_SLUG} />
+    <MachinePairingHost />
+  </>
+);
 
 async function renderLanding(
   configure?: (store: ReturnType<typeof createTourStore>) => void,
@@ -1401,7 +1410,8 @@ it('routes Add machine in an E2EE workspace to E2EE remote machine pairing and p
       beginCalls.push(workspaceId);
       return {
         pairingSessionId: 'pair-1',
-        command: 'lody join --synthetic-e2ee-token',
+        command: 'lody machine pair --offer synthetic-e2ee-token',
+        payload: 'synthetic-e2ee-token',
       };
     },
     inspectRemoteMachinePairing: async () => ({
@@ -1426,7 +1436,7 @@ it('routes Add machine in an E2EE workspace to E2EE remote machine pairing and p
         });
       },
       'chat',
-      undefined,
+      landingWithPairingHost(),
       e2eeRuntime
     );
     const openAddMachine = async () => {
@@ -1458,9 +1468,9 @@ it('routes Add machine in an E2EE workspace to E2EE remote machine pairing and p
 
     expect(beginCalls).toEqual([TOUR_WORKSPACE_ID]);
     expect(createMachinePairingSpy).not.toHaveBeenCalled();
-    expect(dialog()!.querySelector('[aria-label="One-time connection command"]')?.textContent).toBe(
-      'lody join --synthetic-e2ee-token'
-    );
+    expect(
+      dialog()!.querySelector('[aria-label="One-time connection command"]')?.textContent
+    ).toContain("--e2ee-offer 'synthetic-e2ee-token'");
 
     const closeButton = dialog()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
     expect(closeButton).not.toBeNull();
@@ -1469,9 +1479,9 @@ it('routes Add machine in an E2EE workspace to E2EE remote machine pairing and p
 
     await openAddMachine();
     expect(dialog()).not.toBeNull();
-    expect(dialog()!.querySelector('[aria-label="One-time connection command"]')?.textContent).toBe(
-      'lody join --synthetic-e2ee-token'
-    );
+    expect(
+      dialog()!.querySelector('[aria-label="One-time connection command"]')?.textContent
+    ).toContain("--e2ee-offer 'synthetic-e2ee-token'");
     expect(createMachinePairingSpy).not.toHaveBeenCalled();
   } finally {
     createMachinePairingSpy.mockRestore();
@@ -1539,7 +1549,7 @@ it('mounts E2eeRemoteMachinePairingDialog in mobile home so mobile E2EE onboardi
     cancelRemoteMachinePairing: async () => {},
   } as unknown as E2eeWorkspaceRuntime;
 
-  await renderLanding(undefined, 'chat', undefined, e2eeRuntime);
+  await renderLanding(undefined, 'chat', landingWithPairingHost(), e2eeRuntime);
   const connectButton = container.querySelector<HTMLButtonElement>(
     '[data-testid="mobile-onboarding-connect"]'
   );

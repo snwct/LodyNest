@@ -235,11 +235,12 @@ the capability probe sets them on its session, so the advertised `currentValue` 
 the default; `readAgentStartDefaults` lets them win over the device's last-used run
 configuration when a conversation starts; and the daemon fills whatever a turn leaves
 unset from them, which covers CLI and MCP sessions. A write re-probes each written
-machine. Device-level settings such as the subagent model are editable only when
-supported by the selected machine. The Plugins page toggles the selected
-machine's `mcpDefault` row in device scope (or workspace `enabledByDefault` in
-profile scope), and lists Sorbet's built-in plugins, which Sorbet configures per
-conversation.
+machine; one that some machines refuse names every device it missed, with the store's
+reason, and retries only those devices. Device-level settings such as the subagent
+model are editable only when supported by the selected machine. The Plugins page
+toggles the selected machine's `mcpDefault` row in device scope (or workspace
+`enabledByDefault` in profile scope), and lists Sorbet's built-in plugins, which
+Sorbet configures per conversation.
 
 ## MCP server rows
 
@@ -283,6 +284,19 @@ ring grid changes inside that frame. Whole-view opacity fades handle the handoff
 calendar cells render together without individual reveal animations. The
 [transition decision](../../../../../.agents/notes/implemented/bug-fix/2026-10-21-usage-range-transition.md)
 records the misplaced-chart reproduction and browser coverage.
+
+## Adding machines
+
+Settings → Machines (header and empty state) and the new-chat machine menu both
+open Add machine through `useMachinePairingEntry`. `MachinePairingHost`, mounted
+once in `AuthenticatedWorkspaceContent`, owns the request for each account and
+workspace: it subscribes to its status, renders the Connect machine dialog, and
+shows the connected toast once when the dialog is closed. A registered, expired
+or cancelled request is never reopened, so Add machine then mints a fresh
+one-time command. A landing selects a paired machine only if it was open when
+that request registered (`usePairedMachineAutoSelect`). Entries stay visible but
+disabled with the reason in local-only builds and in encrypted workspaces whose
+device cannot pair a remote machine.
 
 ## Machine connection marks
 

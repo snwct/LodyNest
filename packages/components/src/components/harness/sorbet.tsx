@@ -60,6 +60,7 @@ import { useHarnessDevices } from './machines';
 import {
   getHarness,
   harness,
+  modelSelectorUsesProvider,
   onHarnessTargetClear,
   type EndpointProtocol,
   type HarnessState,
@@ -358,8 +359,8 @@ export interface SorbetActions {
   refresh: (providerId?: string) => Promise<void>;
   /**
    * Merges a Host-settings patch on the machine (`sorbet/host-settings-update`)
-   * and re-reads so the drawn control reflects what Sorbet kept. No `configId`:
-   * Host settings are machine-wide, not per Provider.
+   * and draws the settings it answers with, then re-reads as a recovery path.
+   * No `configId`: Host settings are machine-wide, not per Provider.
    */
   updateHostSettings: (patch: SorbetHostSettingsUpdate) => Promise<void>;
 }
@@ -721,18 +722,36 @@ export function SorbetBridge({ children }: { children: ReactNode }) {
       if (!runtime || !machineId || !hostSettingsCapable) {
         throw new Error('This machine does not support Host settings');
       }
+      const generation = hostSettingsGeneration.current;
       try {
-        await runtime.requestLocalSorbetHostSettings(machineId, {
+        const result = await runtime.requestLocalSorbetHostSettings(machineId, {
           method: 'sorbet/host-settings-update',
           params: { patch },
         });
+        // The answer already carries the merged settings: drawing those is what
+        // moves the control under the pointer, instead of waiting for the
+        // re-read below, which is only the recovery path.
+        if (generation === hostSettingsGeneration.current) {
+          harness.applyHostSettings(result.settings, true, {
+            status: 'ready',
+            feedbackSupported: hostFeedbackCapable && result.settings.harnessFeedback !== undefined,
+            clearSupported: hostClearCapable,
+          });
+        }
       } finally {
         // Re-reads both the Host settings and the store lists; an interrupted
         // update may still have landed on the machine.
         hostSettingsReread();
       }
     },
-    [runtime, machineId, hostSettingsCapable, hostSettingsReread]
+    [
+      runtime,
+      machineId,
+      hostSettingsCapable,
+      hostFeedbackCapable,
+      hostClearCapable,
+      hostSettingsReread,
+    ]
   );
   useEffect(() => {
     currentHostSettingsUpdate.current = updateHostSettings;
@@ -769,9 +788,8 @@ export function SorbetBridge({ children }: { children: ReactNode }) {
   }, [runtime]);
   const clearOrphanedProviderModels = useCallback(
     async (providerId: string) => {
-      const prefix = `${providerId}/`;
       const matchesProvider = (selector: unknown): selector is string =>
-        typeof selector === 'string' && (selector === providerId || selector.startsWith(prefix));
+        modelSelectorUsesProvider(selector, providerId);
       const published = publishedTargetRef.current;
       if (published) {
         const currentDefaults = published.config.sessionDefaults;
@@ -920,6 +938,9 @@ export function SorbetBridge({ children }: { children: ReactNode }) {
         // capability probe runs again — a stale method would offer sign-in to
         // an endpoint that no longer exists.
         if (deleted) {
+          // The Provider is gone for good, so its profile pick cannot become
+          // valid on another read; a disconnect keeps the pick for re-login.
+          harness.forgetProviderModels(providerId);
           await clearOrphanedProviderModels(providerId);
           await reprobe().catch(() => {});
         }
