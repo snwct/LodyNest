@@ -67,8 +67,10 @@ import {
 } from './message-selection';
 import {
   ZoomableImageViewer,
+  useImageExportContextMenu,
   type ImagePreviewPortalAnchorRef,
 } from '@/components/shared/zoomable-image-viewer';
+import { resolveImageFileNameFromSrc } from '@/lib/image-preview-export';
 import { useIsMessageSendingVisible } from './message-send-status-context';
 import {
   CONVERSATION_OVERSCAN,
@@ -1342,8 +1344,9 @@ const viewStyles = stylex.create({
   },
   imageErrorBoxThumbnail: { padding: themeSpace[2] },
   imageErrorBoxFull: { minHeight: themeSpace[24] },
-  imageButtonThumbnail: { display: 'block' },
-  imageButtonFull: { display: 'inline-flex', maxWidth: '100%' },
+  imageButtonThumbnail: { display: 'block', cursor: 'zoom-in' },
+  imageButtonFull: { display: 'inline-flex', maxWidth: '100%', cursor: 'zoom-in' },
+  imageButtonInSelection: { cursor: 'default' },
   imageThumbnail: { objectFit: 'cover' },
   imageFull: {
     display: 'block',
@@ -1557,7 +1560,17 @@ const viewStyles = stylex.create({
     fontWeight: themeFontWeight.medium,
     color: themeColors.mutedForeground,
   },
+  toolImageTrigger: {
+    display: 'block',
+    width: '100%',
+    padding: 0,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+    borderRadius: themeRadius.lg,
+    cursor: 'zoom-in',
+  },
   toolImage: {
+    display: 'block',
     maxHeight: 'calc(var(--spacing) * 80)',
     width: '100%',
     borderRadius: themeRadius.lg,
@@ -1997,7 +2010,12 @@ export interface SessionChatStreamViewProps {
   assistantActions?: AssistantMessageAction[];
   assistantActionsMessageId?: string | null;
   onCopyContext?: (messageId: string) => void;
-  onForkLastAssistant?: (turnId: string, destination?: SessionForkDestination) => void;
+  forkDraftUserId?: string;
+  onForkLastAssistant?: (
+    turnId: string,
+    destination?: SessionForkDestination,
+    draft?: string
+  ) => void;
   forkWorktreeAvailability?: SessionForkWorktreeAvailability;
   onForkWorktreeMenuOpen?: () => void;
   forkingAssistantMessageId?: string | null;
@@ -2035,7 +2053,9 @@ export const SessionChatActionContext = createContext<{
   openFileAttachment?: (file: SessionFilePayload, sessionId: SessionId) => boolean;
   openLocalFile?: (path: string, options?: { pathKind: 'canonical' }) => void;
   copyContext?: (messageId: string) => void;
+  forkForEdit?: SessionChatStreamViewProps['onForkLastAssistant'];
 }>({});
+const ForkDraftSourceContext = createContext<string | undefined>(undefined);
 const SessionImagePreviewContext = createContext<{
   openImagePreview: (imageKey: string) => void;
 } | null>(null);
@@ -3181,6 +3201,7 @@ export const SessionChatStreamView = forwardRef<
       assistantActions,
       assistantActionsMessageId = null,
       onForkLastAssistant,
+      forkDraftUserId,
       onCopyContext,
       forkWorktreeAvailability = 'hidden',
       onForkWorktreeMenuOpen,
@@ -4438,12 +4459,20 @@ export const SessionChatStreamView = forwardRef<
     const chatActionContextValue = useMemo(
       () => ({
         copyContext: onCopyContext,
+        forkForEdit: onForkLastAssistant,
         openLocalFile: onFilePathClick,
         ...(sendMessage ? { sendMessage } : {}),
         ...(onOpenHtmlFile ? { openHtmlFile: onOpenHtmlFile } : {}),
         ...(onOpenFileAttachment ? { openFileAttachment: onOpenFileAttachment } : {}),
       }),
-      [onCopyContext, onOpenFileAttachment, onOpenHtmlFile, onFilePathClick, sendMessage]
+      [
+        onCopyContext,
+        onForkLastAssistant,
+        onOpenFileAttachment,
+        onOpenHtmlFile,
+        onFilePathClick,
+        sendMessage,
+      ]
     );
     const hasOnlyEmptyItem = items.length === 1 && items[0]?.type === 'empty';
 
@@ -4512,22 +4541,36 @@ export const SessionChatStreamView = forwardRef<
           return <TurnPlaceholderRow key={row.key} row={row.item.row} />;
         }
         if (row.type === 'standard') {
-          // Standard rows are only ever system or user messages
-          // (assistant turns are flattened into `assistant` rows below),
-          // so they carry no per-turn file diffs or last-assistant
-          // quick actions.
+          const previous = virtualRows[rowIndex - 1];
+          // Never skip hidden turns, unhydrated history or an agent switch to infer a boundary.
+          const draftSource =
+            forkDraftUserId &&
+            !forkingAssistantMessageId &&
+            row.item.type === 'message' &&
+            row.item.message.role === 'user' &&
+            row.item.message.userId === forkDraftUserId &&
+            previous?.type === 'assistant' &&
+            previous.item.sessionId === row.item.sessionId &&
+            previous.messageIndex + 1 === row.messageIndex &&
+            previous.messageIndex > lastAgentSwitchedTurnIndex &&
+            previous.item.message.finished === true &&
+            previous.item.message.acpTurnId
+              ? previous.item.message.id
+              : undefined;
           return (
             <MessageSelectionRow
               key={row.key}
               id={row.item.type === 'message' ? row.item.message.id : undefined}
               first
             >
-              <ChatItem
-                item={row.item}
-                renderMessageRow={renderMessageRow}
-                noMessagesLabel={noMessagesLabel}
-                emptyState={emptyState}
-              />
+              <ForkDraftSourceContext.Provider value={draftSource}>
+                <ChatItem
+                  item={row.item}
+                  renderMessageRow={renderMessageRow}
+                  noMessagesLabel={noMessagesLabel}
+                  emptyState={emptyState}
+                />
+              </ForkDraftSourceContext.Provider>
             </MessageSelectionRow>
           );
         }
@@ -5908,7 +5951,7 @@ function agentWarningCopy(
         label: t('sessions.systemNotices.agentWarning.stopTimedOut', 'Stopping took too long'),
         guidance: t(
           'sessions.systemNotices.agentWarning.stopTimedOutGuidance',
-          'The task has not stopped yet. Lody is trying to force it to end.'
+          'When Stop times out, Lody tries to force the task to end. If the session keeps getting stuck after you resume it, check what already ran and continue in a new session.'
         ),
       };
     case 'sessionTerminationFailed':
@@ -6300,7 +6343,8 @@ const UserMessageRowView = ({
   editMentionContext?: UserMessageEditMentionContext;
 }) => {
   const { t } = useTranslation();
-  const { copyContext } = useContext(SessionChatActionContext);
+  const { copyContext, forkForEdit } = useContext(SessionChatActionContext);
+  const draftSource = useContext(ForkDraftSourceContext);
   const copyWorkspaceId = useSessionCopyWorkspaceId();
   const inlineAttachmentsPolicy = useComposerInlineAttachmentsPolicy(copyWorkspaceId);
   const isMobile = useIsMobile();
@@ -6359,6 +6403,29 @@ const UserMessageRowView = ({
     !isUndelivered &&
     !isDeliveryUnknown;
 
+  const draft = message.items.length === 1 ? message.items[0] : undefined;
+  const blocks = message.inputConfig?.inputBlocks;
+  const editInFork =
+    draftSource &&
+    forkForEdit &&
+    !onEdit &&
+    isDelivered &&
+    !isUndelivered &&
+    !isSteered &&
+    !isUpdateInterrupted &&
+    !isDeliveryUnknown &&
+    isHumanOrLegacyMessageAuthor(message.author) &&
+    !message.inputConfig?._lodyAutomation &&
+    draft?.type === 'text' &&
+    !draft.spans?.length &&
+    draft.text.trim() &&
+    (!blocks?.length ||
+      (blocks.length === 1 &&
+        blocks[0]?.type === 'text' &&
+        !blocks[0].spans?.length &&
+        blocks[0].text === draft.text))
+      ? () => forkForEdit(draftSource, 'shared', draft.text)
+      : undefined;
   const hasTextContent = hasTextContentFromMessageItems(message.items);
   const [didCopy, setDidCopy] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -6631,6 +6698,7 @@ const UserMessageRowView = ({
             {copyContext && (
               <AssistantForkButton
                 turnId={message.id}
+                onEditInFork={editInFork}
                 worktreeAvailability="hidden"
                 xstyle={[
                   viewStyles.userActionTransition,
@@ -7915,6 +7983,7 @@ const LiveActivityLabel = ({ label, message }: { label: string; message: LiveAct
 
 const AssistantForkButton = ({
   turnId,
+  onEditInFork,
   xstyle,
   isForking,
   worktreeAvailability,
@@ -7922,6 +7991,7 @@ const AssistantForkButton = ({
   onWorktreeMenuOpen,
 }: {
   turnId: string;
+  onEditInFork?: () => void;
   xstyle?: stylex.StyleXStyles;
   isForking?: boolean;
   worktreeAvailability: SessionForkWorktreeAvailability;
@@ -7959,6 +8029,7 @@ const AssistantForkButton = ({
       }}
       worktreeAvailability={worktreeAvailability}
       nativeForkAvailable={!!onFork && !isForking}
+      onEditInFork={onEditInFork}
       onCopyContext={copyContext ? () => copyContext(turnId) : undefined}
       onSelect={(destination) => onFork?.(turnId, destination)}
     >
@@ -9446,6 +9517,7 @@ export const WorkspaceUserImageBlock = ({
 }) => {
   const { t } = useTranslation();
   const sessionImagePreview = useContext(SessionImagePreviewContext);
+  const readonlyPresentation = useContext(SessionReadonlyContext);
   const inMessageSelection = useContext(MessageSelectionContext) !== null;
   const previewPortalAnchorRef = useRef<HTMLDivElement>(null);
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
@@ -9573,6 +9645,34 @@ export const WorkspaceUserImageBlock = ({
     retryNonce,
   ]);
 
+  const resolveOriginalImageSrc = useCallback(async () => {
+    if (!workspaceId || (!authToken && entry.transport !== 'local' && !entry.localImageId)) {
+      throw new Error(imageLoadUnavailableLabel);
+    }
+    return await getSessionImageBlobUrl({
+      workspaceId,
+      ...entry,
+      mimeType: entry.mimeType,
+      sizeBytes: entry.sizeBytes,
+      transport: entry.transport,
+      machineId: entry.machineId,
+      encryption: entry.encryption,
+      attachmentToken:
+        attachmentRuntime?.workspaceId === workspaceId
+          ? attachmentRuntime.attachmentToken
+          : undefined,
+      token: authToken ?? '',
+      variant: 'original',
+    });
+  }, [attachmentRuntime, authToken, entry, imageLoadUnavailableLabel, workspaceId]);
+
+  const handleImageContextMenu = useImageExportContextMenu({
+    resolveSrc: resolveOriginalImageSrc,
+    fileName: entry.fileName,
+    allowExport: !readonlyPresentation,
+    disabled: inMessageSelection,
+  });
+
   return (
     <div
       ref={previewPortalAnchorRef}
@@ -9628,7 +9728,8 @@ export const WorkspaceUserImageBlock = ({
               data-message-selection-pass={inMessageSelection ? '' : undefined}
               {...stylex.props(
                 isThumbnail ? viewStyles.imageButtonThumbnail : viewStyles.imageButtonFull,
-                isThumbnail && thumbnailFrameStyle
+                isThumbnail && thumbnailFrameStyle,
+                inMessageSelection && viewStyles.imageButtonInSelection
               )}
               onClick={() => {
                 if (inMessageSelection) return;
@@ -9642,6 +9743,7 @@ export const WorkspaceUserImageBlock = ({
                 }
                 setLocalActiveImageKey(entry.key);
               }}
+              onContextMenu={handleImageContextMenu}
             >
               <img
                 src={displayedThumbnailUrl}
@@ -9950,10 +10052,10 @@ export const LocalAttachmentCard = ({
               session?.parentSessionId ?? sessionId
             )
           )
-            .then(async (bytes) => {
+            .then(async (result) => {
               if (currentBinding.current !== binding) return;
-              if (!bytes) throw new Error('Attachment download unavailable');
-              await saveBytesAsFile(attachment.fileName, bytes);
+              if (result.status === 'error') throw new Error(result.code);
+              await saveBytesAsFile(attachment.fileName, result.bytes);
             })
             .catch(() => {
               if (currentBinding.current === binding)
@@ -11397,6 +11499,66 @@ function buildSafeBase64DataUrl(
   return `data:${mimeType};base64,${data.replace(/\s+/g, '')}`;
 }
 
+const ToolContentImage = ({
+  src,
+  alt,
+  allowExport,
+}: {
+  src: string;
+  alt: string;
+  allowExport: boolean;
+}) => {
+  const { t } = useTranslation();
+  const inMessageSelection = useContext(MessageSelectionContext) !== null;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [viewerOpen, setViewerOpen] = useState(false);
+
+  useEffect(() => {
+    setViewerOpen(false);
+  }, [src]);
+
+  const fileName = useMemo(() => resolveImageFileNameFromSrc(src), [src]);
+  const images = useMemo(() => [{ key: src, src, fileName }], [src, fileName]);
+  const handleClose = useCallback(() => setViewerOpen(false), []);
+  const handleContextMenu = useImageExportContextMenu({
+    src,
+    fileName,
+    allowExport,
+    disabled: inMessageSelection,
+  });
+
+  return (
+    <div ref={containerRef}>
+      <div {...stylex.props(activityTypography.footnote, viewStyles.toolContentLabel)}>Image</div>
+      <button
+        type="button"
+        data-message-selection-pass={inMessageSelection ? '' : undefined}
+        aria-label={t('sessions.imagePreview.zoom', 'Open image in full screen')}
+        {...stylex.props(
+          viewStyles.toolImageTrigger,
+          inMessageSelection && viewStyles.imageButtonInSelection
+        )}
+        onClick={(event) => {
+          if (inMessageSelection) return;
+          event.stopPropagation();
+          setViewerOpen(true);
+        }}
+        onContextMenu={handleContextMenu}
+      >
+        <img src={src} alt={alt} {...stylex.props(viewStyles.toolImage)} />
+      </button>
+      <ZoomableImageViewer
+        open={viewerOpen}
+        onClose={handleClose}
+        images={images}
+        index={0}
+        portalAnchorRef={containerRef}
+        allowExport={allowExport}
+      />
+    </div>
+  );
+};
+
 const StandardToolContentBlock = ({
   content,
   onFilePathClick,
@@ -11416,16 +11578,11 @@ const StandardToolContentBlock = ({
           : buildSafeBase64DataUrl(content.mimeType, content.data);
       if (!src) return null;
       return (
-        <div>
-          <div {...stylex.props(activityTypography.footnote, viewStyles.toolContentLabel)}>
-            Image
-          </div>
-          <img
-            src={src}
-            alt={content.annotations?.audience ? 'Shared image' : 'Generated image'}
-            {...stylex.props(viewStyles.toolImage)}
-          />
-        </div>
+        <ToolContentImage
+          src={src}
+          alt={content.annotations?.audience ? 'Shared image' : 'Generated image'}
+          allowExport={!readonly}
+        />
       );
     }
     case 'audio': {

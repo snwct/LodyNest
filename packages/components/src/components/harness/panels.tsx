@@ -51,6 +51,7 @@ import {
   // GUARDED_ACTIONS,
   providerAppearance,
   providerRows,
+  providerSubtitleKey,
   type AuthenticationMethod,
   type Autonomy,
   type Provider,
@@ -74,6 +75,8 @@ import {
   useSessionDefaults,
   type SessionDefaultKey,
   type SessionDefaults,
+  type SessionDefaultsWriteFailureCode,
+  type SessionDefaultsWriteFailureReport,
 } from './session-defaults';
 import { parts } from './parts';
 import { panelStyles as ps } from './panels.styles';
@@ -683,6 +686,14 @@ function localizeMethodSummary(name: string, t: TFunction): string {
   return name;
 }
 
+/** What this row's sign-in offers. Method names are the fallback for rows whose
+ * one method already says it; rows that hold two backends ship their own copy. */
+function providerSubtitle(provider: Provider, t: TFunction): string {
+  const methods = provider.methods.map((method) => localizeMethodSummary(method.name, t));
+  const key = providerSubtitleKey(provider.id);
+  return key === undefined ? methods.join(' · ') : t(key, methods.join(' · '));
+}
+
 function ProviderRow({ provider, ruled }: { provider: Provider; ruled: boolean }) {
   const state = useHarness();
   const { t } = useTranslation();
@@ -730,7 +741,7 @@ function ProviderRow({ provider, ruled }: { provider: Provider; ruled: boolean }
             ? [localizeMethodSummary(credential.account, t), modelsCountText]
                 .filter(Boolean)
                 .join(' · ')
-            : provider.methods.map((method) => localizeMethodSummary(method.name, t)).join(' · ')}
+            : providerSubtitle(provider, t)}
         </div>
       </div>
 
@@ -1436,6 +1447,90 @@ function DefaultsOverride({
   );
 }
 
+/** Why one device did not take a write, in the words the Agent editor already uses. */
+function writeFailureReason(code: SessionDefaultsWriteFailureCode | undefined, t: TFunction) {
+  switch (code) {
+    case 'conflict':
+      return t(
+        'harness.defaults.writeConflict',
+        'Another device changed this Agent at the same time. Retry to write the setting to it.'
+      );
+    case 'not-found':
+      return t('settings.agent.machineOwned.notFound', 'This Agent no longer exists.');
+    case 'invalid':
+      return t(
+        'settings.agent.machineOwned.invalid',
+        'The machine did not accept these settings. Check the values and try again.'
+      );
+    case 'unavailable':
+      return t(
+        'settings.agent.machineOwned.unavailable',
+        'The machine did not answer. Check that it is online and runs a current version of Lody, then try again.'
+      );
+    default:
+      return t('harness.defaults.writeUnknown', 'The change did not reach it. Try again.');
+  }
+}
+
+/**
+ * A write that some machines took and others did not. Which devices missed it and
+ * why is the whole message: a device count alone leaves the reader with no machine
+ * to look at and nothing to fix.
+ */
+function WriteFailureNotice({
+  failure,
+  onRetry,
+}: {
+  failure: SessionDefaultsWriteFailureReport;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  const count = failure.devices.length;
+  const names = failure.devices.map((entry) => entry.device).join(', ');
+  const title = failure.savedAnywhere
+    ? count === 1
+      ? t('harness.defaults.savePartialOne', 'Saved everywhere except {{device}}.', {
+          device: names,
+        })
+      : t(
+          'harness.defaults.savePartialMany',
+          'Saved everywhere except {{count}} devices: {{devices}}.',
+          { count, devices: names }
+        )
+    : count === 1
+      ? t('harness.defaults.saveFailedOne', 'Could not save this setting on {{device}}.', {
+          device: names,
+        })
+      : t(
+          'harness.defaults.saveFailedMany',
+          'Could not save this setting on {{count}} devices: {{devices}}.',
+          { count, devices: names }
+        );
+  return (
+    <NoticeBanner
+      tone={failure.savedAnywhere ? 'warning' : 'danger'}
+      role="alert"
+      title={title}
+      action={
+        <Button size="sm" variant="secondary" onClick={onRetry}>
+          {t('common.retry', 'Retry')}
+        </Button>
+      }
+    >
+      {failure.devices.map((entry) => (
+        <div key={entry.machineId}>
+          {count === 1
+            ? writeFailureReason(entry.code, t)
+            : t('harness.defaults.writeFailureOn', '{{device}}: {{reason}}', {
+                device: entry.device,
+                reason: writeFailureReason(entry.code, t),
+              })}
+        </div>
+      ))}
+    </NoticeBanner>
+  );
+}
+
 /** Where a write stands: nothing to say once it landed. */
 function DefaultsStatus({ defaults, loading }: { defaults: SessionDefaults; loading?: boolean }) {
   const { t } = useTranslation();
@@ -1450,12 +1545,8 @@ function DefaultsStatus({ defaults, loading }: { defaults: SessionDefaults; load
       </NoticeBanner>
     );
   }
-  if (defaults.error) {
-    return (
-      <NoticeBanner tone="danger" role="alert">
-        {defaults.error}
-      </NoticeBanner>
-    );
+  if (defaults.writeFailure) {
+    return <WriteFailureNotice failure={defaults.writeFailure} onRetry={defaults.retry} />;
   }
   if (defaults.saving) {
     return (
@@ -2076,10 +2167,16 @@ export function PermissionsPanel({ scope }: { scope: Scope }) {
   const [hostError, setHostError] = useState<string | null>(null);
   const [addingDomain, setAddingDomain] = useState(false);
   const [domainInput, setDomainInput] = useState('');
+  const hostWriteInFlight = useRef(false);
 
   const runHostUpdate = (
     patch: Parameters<typeof host.update>[0]
   ) => {
+    // One patch at a time: a second click before the machine answers would race
+    // the first. Dropping it is what the disabled controls used to do, without
+    // flashing the whole panel disabled for the length of the write.
+    if (hostWriteInFlight.current) return;
+    hostWriteInFlight.current = true;
     setHostSaving(true);
     setHostError(null);
     void host
@@ -2088,6 +2185,7 @@ export function PermissionsPanel({ scope }: { scope: Scope }) {
         setHostError(t('harness.defaults.saveFailed', 'Could not save this setting.'));
       })
       .finally(() => {
+        hostWriteInFlight.current = false;
         setHostSaving(false);
       });
   };
@@ -2243,7 +2341,7 @@ export function PermissionsPanel({ scope }: { scope: Scope }) {
             <Segmented
               label={fileAccessLabel}
               value={host.settings?.sandboxMode ?? 'workspace-write'}
-              disabled={!host.supported || !host.settings || hostSaving}
+              disabled={!host.supported || !host.settings}
               onChange={(value) =>
                 runHostUpdate({
                   sandboxMode: value as 'workspace-read' | 'workspace-write' | 'disabled',
@@ -2279,7 +2377,7 @@ export function PermissionsPanel({ scope }: { scope: Scope }) {
             <Segmented
               label={networkLabel}
               value={networkMode}
-              disabled={!host.supported || !host.settings || hostSaving}
+              disabled={!host.supported || !host.settings}
               onChange={(value) =>
                 runHostUpdate({
                   network: {

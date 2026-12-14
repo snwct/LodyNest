@@ -36,6 +36,22 @@ export const createCliApiKey = internalMutation({
     });
 
     return {
+      apiKey: rawToken,
+      apiKeyId: keyId,
+      apiKeyStart: keyStart,
+      record: {
+        id: keyId,
+        name: args.note ?? keyStart,
+        keyStart,
+        keyPreview: keyStart,
+        note: args.note ?? null,
+        source: args.source,
+        createdAt,
+        lastRequest: null,
+        expiresAt: null,
+        enabled: true,
+        ...(args.machineId ? { machineIds: [args.machineId] } : {}),
+      },
       keyId,
       token: rawToken,
       keyStart,
@@ -57,13 +73,19 @@ export const listCliApiKeys = internalQuery({
       .filter((r) => r.revokedAt === undefined)
       .map((r) => ({
         id: r.keyId,
+        name: r.note ?? r.keyStart,
         keyId: r.keyId,
         keyStart: r.keyStart,
+        keyPreview: r.keyStart,
         note: r.note ?? null,
         source: r.source,
         machineId: r.machineId ?? null,
+        machineIds: r.machineId ? [r.machineId] : [],
         workspaceId: r.workspaceId ?? null,
         createdAt: r.createdAt,
+        lastRequest: null,
+        expiresAt: null,
+        enabled: true,
       }));
   },
 });
@@ -76,12 +98,12 @@ export const revokeCliApiKey = internalMutation({
       .withIndex('by_keyId', (q) => q.eq('keyId', args.keyId))
       .first();
     if (!row || row.userId !== args.userId) {
-      return { revoked: false };
+      return { success: false as const, revoked: false };
     }
     if (row.revokedAt === undefined) {
       await ctx.db.patch(row._id, { revokedAt: Date.now() });
     }
-    return { revoked: true };
+    return { success: true as const, revoked: true };
   },
 });
 
@@ -93,10 +115,10 @@ export const createMachinePairingRequest = internalMutation({
   },
   handler: async (ctx, args) => {
     const requestId = `mp_${randomTokenHex(12)}`;
-    const pairingToken = `ln_pair_${randomTokenHex(24)}`;
+    const pairingToken = `lody_pair_${randomTokenHex(24)}`;
     const tokenHash = await sha256Hex(pairingToken);
     const now = Date.now();
-    const expiresAt = now + (args.ttlMs ?? 10 * 60_000);
+    const expiresAt = now + (args.ttlMs ?? 30 * 60_000);
 
     await ctx.db.insert('machinePairingRequests', {
       requestId,
@@ -109,6 +131,11 @@ export const createMachinePairingRequest = internalMutation({
     });
 
     return {
+      request: {
+        id: requestId,
+        status: 'pending' as const,
+        expiresAt,
+      },
       requestId,
       token: pairingToken,
       workspaceId: args.workspaceId,
@@ -132,7 +159,7 @@ export const exchangeMachinePairingToken = internalMutation({
     if (!row) {
       return { ok: false as const, error: 'pairing_request_not_found' };
     }
-    if (row.status === 'cancelled' || row.status === 'exchanged') {
+    if (row.status === 'cancelled' || row.status === 'exchanged' || row.status === 'registered') {
       return { ok: false as const, error: `pairing_request_${row.status}` };
     }
     if (Date.now() > row.expiresAt) {
@@ -158,7 +185,7 @@ export const exchangeMachinePairingToken = internalMutation({
     });
 
     await ctx.db.patch(row._id, {
-      status: 'exchanged',
+      status: 'registered',
       machineId: args.machineId,
       machineName: args.machineName,
     });

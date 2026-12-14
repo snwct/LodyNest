@@ -29,7 +29,7 @@ import {
   rootSessionScope,
   setRootWireSession,
 } from '@lody/shared/agent-domain';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../../utils/logger';
 import {
   MCP_HTTP_MACHINE_ID_HEADER,
@@ -328,6 +328,182 @@ describe('ACP v2 wire protocol E2E over duplex SDK streams', () => {
       }
     );
   });
+
+  it.each([
+    [1, 'startup'],
+    [2, 'startup'],
+    [1, 'empty'],
+    [2, 'empty'],
+    [1, 'omitted'],
+    [2, 'omitted'],
+    [1, 'switch'],
+    [2, 'switch'],
+  ] as const)(
+    'fences queued ACP v%s %s config notifications against newer RPC results without blocking',
+    async (version, step) => {
+      const sessionId = 'queued-config';
+      const option = (currentValue: string) => ({
+        type: 'select' as const,
+        name: 'Thought level',
+        currentValue,
+        options: ['low', 'high', 'xhigh'].map((value) => ({ name: value, value })),
+      });
+      const wireOptions = (level: string) => [
+        version === 1
+          ? { id: 'thought_level', ...option(level) }
+          : { configId: 'thought_level', ...option(level) },
+      ];
+      const sendUpdate = async (
+        client: v1.AgentConnection['client'] | v2.AgentConnection['client'],
+        update: Record<string, unknown>
+      ) => {
+        if (version === 1) {
+          await (client as v1.AgentConnection['client']).notify(v1.methods.client.session.update, {
+            sessionId,
+            update: update as v1.SessionUpdate,
+          });
+        } else {
+          await (client as v2.AgentConnection['client']).notify(v2.methods.client.session.update, {
+            sessionId,
+            update: update as v2.SessionUpdate,
+          });
+        }
+      };
+      const sendQueuedStale = async (
+        client: v1.AgentConnection['client'] | v2.AgentConnection['client']
+      ) => {
+        await sendUpdate(client, {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+        });
+        await sendUpdate(client, {
+          sessionUpdate: 'config_option_update',
+          configOptions: wireOptions('high'),
+        });
+      };
+      const newResponse = () =>
+        step === 'omitted'
+          ? { sessionId }
+          : {
+              sessionId,
+              configOptions:
+                step === 'empty' ? [] : wireOptions(step === 'startup' ? 'xhigh' : 'high'),
+            };
+      const agent =
+        version === 1
+          ? v1
+              .agent({ name: 'test' })
+              .onRequest(v1.methods.agent.initialize, async () => ({
+                protocolVersion: 1,
+                agentCapabilities: {},
+              }))
+              .onRequest(v1.methods.agent.session.new, async ({ client }) => {
+                if (step !== 'switch') await sendQueuedStale(client);
+                return newResponse() as v1.NewSessionResponse;
+              })
+              .onRequest(v1.methods.agent.session.setConfigOption, async ({ client }) => {
+                await sendQueuedStale(client);
+                return { configOptions: wireOptions('xhigh') } as v1.SetSessionConfigOptionResponse;
+              })
+          : v2
+              .agent({ name: 'test' })
+              .onRequest(v2.methods.agent.initialize, async () => ({
+                protocolVersion: 2,
+                info: { name: 'test', version: '2' },
+                capabilities: { session: {} },
+              }))
+              .onRequest(v2.methods.agent.session.new, async ({ client }) => {
+                if (step !== 'switch') await sendQueuedStale(client);
+                return newResponse() as v2.NewSessionResponse;
+              })
+              .onRequest(v2.methods.agent.session.setConfigOption, async ({ client }) => {
+                await sendQueuedStale(client);
+                return { configOptions: wireOptions('xhigh') } as v2.SetSessionConfigOptionResponse;
+              });
+
+      const observedLevels: string[] = [];
+      let sentinelSeen = createDeferred();
+      await withTestClient<v1.AgentConnection | v2.AgentConnection>(
+        agent,
+        {
+          sessionId: 'test-queued' as SessionId,
+          onUpdateMessage: (msg) => {
+            if (msg.update.sessionUpdate === 'config_option_update') {
+              const thought = msg.update.configOptions.find((item) => item.id === 'thought_level');
+              if (thought?.type === 'select') observedLevels.push(thought.currentValue);
+            }
+            if (
+              msg.update.sessionUpdate === 'available_commands_update' &&
+              msg.update.availableCommands.some((cmd) => cmd.name === 'sentinel')
+            ) {
+              sentinelSeen.resolve();
+            }
+          },
+        },
+        async ({ client, clientStream, agentConn }) => {
+          const sendSentinel = async () => {
+            sentinelSeen = createDeferred();
+            await sendUpdate(agentConn.client, {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: [
+                version === 1
+                  ? { name: 'sentinel', description: 'sentinel' }
+                  : { type: 'command', name: 'sentinel', description: 'sentinel' },
+              ],
+            });
+            await sentinelSeen.promise;
+          };
+
+          const start = () => client.startSession(clientStream, '/workspace');
+          if (step === 'switch') await start();
+
+          const gate = createDeferred();
+          vi.spyOn(client['sessionRuntime'], 'awaitSteerBarrier').mockImplementationOnce(
+            () => gate.promise
+          );
+
+          if (step === 'switch') {
+            await client.setSessionConfigOption(
+              sessionId as ACPSessionId,
+              'thought_level',
+              'xhigh'
+            );
+          } else {
+            await start();
+          }
+          expect(client.getProtocolVersion()).toBe(version);
+          if (step === 'empty') expect(client.getConfigOptions()).toEqual([]);
+          else if (step !== 'omitted') {
+            expect(client.getConfigOptions()[0]?.currentValue).toBe('xhigh');
+          }
+
+          gate.resolve();
+          await sendSentinel();
+
+          if (step === 'empty') {
+            expect(client.getConfigOptions()).toEqual([]);
+            expect(observedLevels).toEqual([]);
+          } else if (step === 'omitted') {
+            expect(client.getConfigOptions()[0]?.currentValue).toBe('high');
+            expect(observedLevels).toEqual(['high']);
+          } else {
+            expect(client.getConfigOptions()[0]?.currentValue).toBe('xhigh');
+            expect(observedLevels).toEqual([]);
+          }
+
+          if (step === 'switch') {
+            await sendUpdate(agentConn.client, {
+              sessionUpdate: 'config_option_update',
+              configOptions: wireOptions('low'),
+            });
+            await sendSentinel();
+            expect(client.getConfigOptions()[0]?.currentValue).toBe('low');
+            expect(observedLevels).toEqual(['low']);
+          }
+        }
+      );
+    }
+  );
 
   it('downgrades to V1 in 1 RTT against v1.agent(), preserves V1 fs capabilities, and caches V1 for subsequent connects', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'acp-v1-downgrade-'));
@@ -1315,7 +1491,50 @@ describe('V2 event mapper & legacy compat pure unit invariants', () => {
     setRootWireSession(store, asAgentWireSessionId('v2-unit-1'));
     const transitions = domainDiffEvents.map((ev) => applyDomainEventToEntityStore(store, ev));
     const legacyProjected = projectEntityTransitionsToLegacyNotifications(transitions, 'v2-unit-1');
-    expect(legacyProjected).toEqual([
+    // A patch has no full file text: the legacy projection must not turn it (or
+    // the empty change placeholders) into a whole-file diff. The completed tool
+    // result's exact details.oldText/newText is the only safe source.
+    expect(legacyProjected).toHaveLength(1);
+    expect(legacyProjected[0]?.update).toMatchObject({ sessionUpdate: 'tool_call' });
+    expect(legacyProjected[0]?.update).not.toHaveProperty('content');
+  });
+
+  it('projects exact edit details to a legacy diff instead of the v2 git patch', () => {
+    const scope = rootSessionScope(asAgentWireSessionId('v2-unit-exact-diff'));
+    const update: v2.UpdateSessionNotification = {
+      sessionId: 'v2-unit-exact-diff',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-exact-diff',
+        title: 'Edit src/a.ts',
+        content: [
+          {
+            type: 'diff',
+            changes: [{ operation: 'modify', path: 'src/a.ts' }],
+            patch: { format: 'git', text: 'diff --git a/src/a.ts b/src/a.ts' },
+          },
+        ],
+        rawOutput: {
+          details: {
+            path: 'src/a.ts',
+            absolutePath: 'src/a.ts',
+            oldText: 'before\n',
+            newText: 'after\n',
+          },
+        },
+      },
+    };
+
+    const events = mapV2SessionNotification(update, () => scope);
+    const store = createAcpEntityStore();
+    setRootWireSession(store, asAgentWireSessionId('v2-unit-exact-diff'));
+    const transitions = events.map((event) => applyDomainEventToEntityStore(store, event));
+    const projected = projectEntityTransitionsToLegacyNotifications(
+      transitions,
+      'v2-unit-exact-diff'
+    );
+
+    expect(projected).toEqual([
       expect.objectContaining({
         update: expect.objectContaining({
           sessionUpdate: 'tool_call',
@@ -1323,14 +1542,60 @@ describe('V2 event mapper & legacy compat pure unit invariants', () => {
             {
               type: 'diff',
               path: 'src/a.ts',
-              oldText: null,
-              newText: 'diff --git a/src/a.ts b/src/a.ts',
+              oldText: 'before\n',
+              newText: 'after\n',
             },
+          ],
+        }),
+      }),
+    ]);
+  });
+
+  it('projects exact write details with a null pre-image as a create diff', () => {
+    const scope = rootSessionScope(asAgentWireSessionId('v2-unit-exact-create'));
+    const update: v2.UpdateSessionNotification = {
+      sessionId: 'v2-unit-exact-create',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-exact-create',
+        title: 'Write src/new.ts',
+        content: [
+          {
+            type: 'diff',
+            changes: [{ operation: 'add', path: 'src/new.ts' }],
+            patch: { format: 'git', text: 'diff --git a/src/new.ts b/src/new.ts' },
+          },
+        ],
+        rawOutput: {
+          details: {
+            path: 'src/new.ts',
+            absolutePath: 'src/new.ts',
+            oldText: null,
+            newText: 'export const value = 1;\n',
+          },
+        },
+      },
+    };
+
+    const events = mapV2SessionNotification(update, () => scope);
+    const store = createAcpEntityStore();
+    setRootWireSession(store, asAgentWireSessionId('v2-unit-exact-create'));
+    const transitions = events.map((event) => applyDomainEventToEntityStore(store, event));
+    const projected = projectEntityTransitionsToLegacyNotifications(
+      transitions,
+      'v2-unit-exact-create'
+    );
+
+    expect(projected).toEqual([
+      expect.objectContaining({
+        update: expect.objectContaining({
+          sessionUpdate: 'tool_call',
+          content: [
             {
               type: 'diff',
-              path: 'src/b.ts',
-              oldText: '',
-              newText: '',
+              path: 'src/new.ts',
+              oldText: null,
+              newText: 'export const value = 1;\n',
             },
           ],
         }),
@@ -1908,7 +2173,7 @@ describe('V2 event mapper & legacy compat pure unit invariants', () => {
     );
   });
 
-  it('preserves V2 request_permission toolCall content, locations, description, and tool name in legacy projection', () => {
+  it('preserves V2 request_permission locations, description, and tool name without fabricating file text from a patch', () => {
     const legacy = toLegacyRequestPermission('req-perm-1', {
       sessionId: 'v2-sess',
       title: 'Edit file',
@@ -1939,19 +2204,14 @@ describe('V2 event mapper & legacy compat pure unit invariants', () => {
       title: 'Edit file',
       kind: 'edit',
       locations: [{ path: '/repo/src/app.ts', line: 42 }],
-      content: [
-        {
-          type: 'diff',
-          path: '/repo/src/app.ts',
-          oldText: '',
-          newText: '@@ -1 +1 @@\n-old\n+new\n',
-        },
-      ],
       _meta: {
         'ai.lody/tool_name': 'Edit',
         lody: { toolName: 'Edit' },
       },
     });
+    // The patch has no full before/after text, so it cannot become a legacy
+    // diff block; the permission card keeps locations and reason instead.
+    expect(legacy.toolCall).not.toHaveProperty('content');
     expect(legacy._meta).toEqual({
       permission: { description: 'Apply schema migration outside workspace root' },
     });

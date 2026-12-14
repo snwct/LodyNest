@@ -121,6 +121,7 @@ import {
   resolveSessionPresenceLastOutputAtMs,
   resolveSessionPullRequests,
   statusViewTier,
+  type MachineId,
 } from '@lody/shared';
 import { useStatusViewWritable } from '@/hooks/use-status-view-writable';
 import { useOrganization } from '@/hooks/useOrganization';
@@ -255,6 +256,7 @@ import {
   sessionMetaAtomFamily,
 } from '@/atoms/doc-meta';
 import { useMachineOnlineStatus, useRealOnlineMachineIds } from '@/hooks/use-machine-online-status';
+import { useObserveWakeTurn } from '@/hooks/use-cloud-wake-milestones';
 import { useWorkspaceCloudMachines } from '@/hooks/use-workspace-cloud-machines';
 import { useEnsureCloudMachineAwake } from '@/hooks/use-ensure-cloud-machine-awake';
 import {
@@ -266,6 +268,7 @@ import {
   canMachineRunScheduledMessages,
   canUserRunScheduleOnMachine,
   isHostedCloudMachineTarget,
+  mapCloudMachineOperationError,
 } from '@/lib/cloud-machines';
 import { useDelayedFlag } from '@/hooks/use-delayed-flag';
 import { resolveSessionStatusStripState } from './session-status-strip';
@@ -2657,7 +2660,11 @@ export interface SessionChatInterfaceProps {
   /** Called when the context strip's diffstat is clicked. */
   onOpenAllChanges?: () => void;
   /** Native ACP fork action for the latest completed assistant turn. */
-  onForkLastAssistant?: (turnId: string, destination?: SessionForkDestination) => void;
+  onForkLastAssistant?: (
+    turnId: string,
+    destination?: SessionForkDestination,
+    draft?: string
+  ) => void;
   forkWorktreeAvailability?: SessionForkWorktreeAvailability;
   onForkWorktreeMenuOpen?: () => void;
   forkingAssistantMessageId?: string | null;
@@ -3266,6 +3273,22 @@ export const SessionChatInterface = memo(
     const isSessionCloudMachineSleeping =
       sessionCloudDisplay?.displayState === 'asleep' ||
       sessionCloudDisplay?.displayState === 'stopping';
+    const handleWakeSessionCloudMachine = useCallback(
+      async (machineId: MachineId) => {
+        try {
+          await ensureCloudMachineAwake(machineId, { reason: 'manual', force: true });
+        } catch (error) {
+          toast.error(
+            mapCloudMachineOperationError(
+              error,
+              t('cloudMachines.compute.wakeFailed', 'Could not wake cloud machine.'),
+              t
+            )
+          );
+        }
+      },
+      [ensureCloudMachineAwake, t]
+    );
 
     const browserOnline = useAtomValue(browserOnlineAtom);
     const externalHistorySyncLabel = isExternalHistoryRefreshing
@@ -3838,6 +3861,7 @@ export const SessionChatInterface = memo(
     );
 
     const mcpSelection = useSessionMcpSelection(sessionConversationConfig.mcpServerIds, {
+      agent: composerTarget,
       existingSession: true,
       disabled: isArchivedSession,
       scopeKey: session.id,
@@ -4024,6 +4048,7 @@ export const SessionChatInterface = memo(
 
     /** The hydrated tail; every reader below that scans backwards for the latest turn uses it. */
     const sessionHistory = sessionTailHistory;
+    useObserveWakeTurn(session.id, sessionHistory);
     usePluginTurnEvents(
       workspaceId,
       session,
@@ -4610,6 +4635,10 @@ export const SessionChatInterface = memo(
           agentType: session.agentType,
         };
         const replacementUserTurnId = uuidv4();
+        void ensureCloudMachineAwake(session.machineId, {
+          reason: 'send',
+          telemetryTurn: { sessionId: session.id, userTurnId: replacementUserTurnId },
+        });
         try {
           const response = await runtime.requestSessionEditAndResend(
             session.machineId,
@@ -4645,6 +4674,7 @@ export const SessionChatInterface = memo(
         captureSessionEvent,
         currentUser?.id,
         editableLastUserMessageId,
+        ensureCloudMachineAwake,
         guardNewBillableTurn,
         runtime,
         session.agentType,
@@ -5537,6 +5567,7 @@ export const SessionChatInterface = memo(
         inputBlocks: SessionInputBlock[],
         options: {
           delivery: HistorySendDelivery;
+          userTurnId?: string;
           attachments?: SessionAttachmentDraft[];
           modeIdOverride?: string | null;
           modelIdOverride?: string | null;
@@ -5571,11 +5602,14 @@ export const SessionChatInterface = memo(
           if (!guardNewBillableTurn()) {
             return false;
           }
-          const { entry: historyEntry, accepted } = await addSessionHistory(pendingHistoryEntry, {
-            delivery,
-            attachments: options.attachments,
-            onAccepted,
-          });
+          const { entry: historyEntry, accepted } = await addSessionHistory(
+            { ...pendingHistoryEntry, id: options.userTurnId },
+            {
+              delivery,
+              attachments: options.attachments,
+              onAccepted,
+            }
+          );
           const userTurnId = historyEntry.id;
           touchSessionActivity(session.id).catch((err: unknown) => {
             console.warn('Failed to update session lastMessageAt/lastReadAt', err);
@@ -5796,8 +5830,16 @@ export const SessionChatInterface = memo(
           model_id: turnModelId ?? null,
           config_option_count: Object.keys(turnConfigOptionValues).length,
         });
-        void ensureCloudMachineAwake(session.machineId, { reason: 'send' });
+        const userTurnId =
+          submitRoute.type === 'direct_dispatch' || submitRoute.type === 'interrupt_and_queue'
+            ? uuidv4()
+            : undefined;
+        void ensureCloudMachineAwake(session.machineId, {
+          reason: 'send',
+          telemetryTurn: userTurnId ? { sessionId: session.id, userTurnId } : undefined,
+        });
         const sharedTurnOptions = {
+          userTurnId,
           modeIdOverride: turnModeId,
           modelIdOverride: turnModelId,
           configOptionValuesOverride: turnConfigOptionValues,
@@ -7680,7 +7722,13 @@ export const SessionChatInterface = memo(
           void touchSessionActivity(session.id).catch((error: unknown) => {
             console.warn('Failed to update session activity for queued send', error);
           });
-          void ensureCloudMachineAwake(session.machineId, { reason: 'send' });
+          void ensureCloudMachineAwake(session.machineId, {
+            reason: 'send',
+            telemetryTurn:
+              delivery.kind === 'dispatch'
+                ? { sessionId: session.id, userTurnId: entry.id }
+                : undefined,
+          });
           if (delivery.kind === 'guide') {
             await guideHistoryEntry(entry.id, delivery.expectedTurnId);
           } else {
@@ -8766,6 +8814,7 @@ export const SessionChatInterface = memo(
                                     void handleCopyConversationHistory(messageId);
                                   }}
                                   onForkLastAssistant={onForkLastAssistant}
+                                  forkDraftUserId={currentUser?.id}
                                   forkWorktreeAvailability={forkWorktreeAvailability}
                                   onForkWorktreeMenuOpen={onForkWorktreeMenuOpen}
                                   onEditLastUser={
@@ -8884,6 +8933,9 @@ export const SessionChatInterface = memo(
                             : null
                         }
                         compactMachineInfo={isMobile}
+                        onWakeCloudMachine={
+                          sessionCloudMachine ? handleWakeSessionCloudMachine : undefined
+                        }
                         goal={latestGoal}
                         goalCommands={goalCommands}
                         goalPendingCommand={

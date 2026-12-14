@@ -51,6 +51,9 @@ follow [Lody Agent setup](README.md#lody-agent-setup).
   content width. Never size columns from viewport breakpoints: the panel
   clips controls. Desktop Settings nav follows panel width; keep categories/drafts,
   reveal the selection and wrap actions.
+- Every Add machine entry shares one pairing request per account and workspace
+  ([how](README.md#adding-machines)). Closing a surface never cancels it; only
+  pending or claimed requests resume.
 - Agent configuration lives in `agent-config-dialog.tsx` plus `env-vars-textarea.tsx`.
   DeepSeek Harness official vs custom endpoint is dialog form state only: persist
   `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` (official always writes
@@ -73,9 +76,10 @@ follow [Lody Agent setup](README.md#lody-agent-setup).
   `--lody-font-ligatures` for conversation, code, and tool output.
 - Quota UI requires Core `rateLimits`; refresh also requires `query: true`.
   Keep cached values while the shared Provider RPC refreshes.
-- Provider rows show identity, read-only remaining quota, and a persistent
-  Provider `…` menu. No quota-details interstitial belongs in the overview;
+- Provider rows show identity, managed runtime version and progress, read-only remaining quota, a persistent
+  models-and-modes refresh button, and a persistent Provider `…` menu without Refresh. No quota-details interstitial belongs in the overview;
   remaining windows stay visible directly in the row.
+  Only show runtime updates for published configurations marked `usesManagedRuntime` by the machine.
 - The usage share card is a fixed-format report, not a second `ChatShareCard`:
   fixed aspects, period = page range, headline = range total.
   Derive numbers through `usage-share-stats.ts` (stamp the metric on stats,

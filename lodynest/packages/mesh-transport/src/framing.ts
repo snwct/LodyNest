@@ -73,6 +73,8 @@ export type MeshRpcRequestHandler = (
 ) => Promise<unknown>;
 
 interface PendingCall {
+  method: string;
+  timeoutMs: number;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   onProgress?: (data: unknown, seq: number) => void;
@@ -184,13 +186,19 @@ export class MeshFrameLink extends EventEmitter {
     const timeoutMs = options?.timeoutMs ?? 30_000;
 
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new Error(`Mesh RPC timeout (${method}, id=${requestId})`));
-      }, timeoutMs);
-      timer.unref();
+      const armTimer = () => {
+        const timer = setTimeout(() => {
+          this.pending.delete(requestId);
+          reject(new Error(`Mesh RPC timeout (${method}, id=${requestId})`));
+        }, timeoutMs);
+        timer.unref();
+        return timer;
+      };
+      const timer = armTimer();
 
       this.pending.set(requestId, {
+        method,
+        timeoutMs,
         resolve: resolve as (v: unknown) => void,
         reject,
         onProgress: options?.onProgress,
@@ -262,11 +270,21 @@ export class MeshFrameLink extends EventEmitter {
       }
       case 'rpc_progress': {
         const call = this.pending.get(frame.requestId);
-        if (call?.onProgress) {
-          try {
-            call.onProgress(frame.data, frame.seq);
-          } catch {
-            // Isolate progress listener error
+        if (call) {
+          // Renew silence deadline on every streamed progress frame (matches upstream Streams RPC).
+          clearTimeout(call.timer);
+          const nextTimer = setTimeout(() => {
+            this.pending.delete(frame.requestId);
+            call.reject(new Error(`Mesh RPC timeout (${call.method}, id=${frame.requestId})`));
+          }, call.timeoutMs);
+          nextTimer.unref();
+          call.timer = nextTimer;
+          if (call.onProgress) {
+            try {
+              call.onProgress(frame.data, frame.seq);
+            } catch {
+              // Isolate progress listener error
+            }
           }
         }
         return;

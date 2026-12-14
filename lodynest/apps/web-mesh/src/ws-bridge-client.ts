@@ -10,6 +10,9 @@
 export type BridgeConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
 
 interface PendingInvoke {
+  channel: string;
+  timeoutMs: number;
+  sessionControlRequestId?: string;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -170,6 +173,14 @@ export class MeshWebBridgeClient {
         return;
       }
       if (msg.t === 'ipc_push' && typeof msg.channel === 'string') {
+        if (
+          msg.channel === 'sessionControl.response' &&
+          msg.payload &&
+          typeof msg.payload === 'object' &&
+          typeof (msg.payload as { requestId?: unknown }).requestId === 'string'
+        ) {
+          this.renewPendingSessionControl((msg.payload as { requestId: string }).requestId);
+        }
         this.dispatchPush(msg.channel, msg.payload);
       }
     });
@@ -312,6 +323,17 @@ export class MeshWebBridgeClient {
     }
   }
 
+  private renewPendingSessionControl(sessionControlRequestId: string): void {
+    for (const [id, entry] of this.pending) {
+      if (entry.sessionControlRequestId !== sessionControlRequestId) continue;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        this.pending.delete(id);
+        entry.reject(new Error(`LodyNest Web IPC timeout on ${entry.channel}`));
+      }, entry.timeoutMs);
+    }
+  }
+
   private dispatchPush(channel: string, payload: unknown): void {
     const set = this.pushListeners.get(channel);
     if (!set) return;
@@ -362,12 +384,23 @@ export class MeshWebBridgeClient {
         ? crypto.randomUUID()
         : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
+    const sessionControlRequestId =
+      channel === 'sessionControl.send' &&
+      args[0] &&
+      typeof args[0] === 'object' &&
+      typeof (args[0] as { requestId?: unknown }).requestId === 'string'
+        ? (args[0] as { requestId: string }).requestId
+        : undefined;
+
     return await new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`LodyNest Web IPC timeout on ${channel}`));
       }, timeoutMs);
       this.pending.set(id, {
+        channel,
+        timeoutMs,
+        ...(sessionControlRequestId ? { sessionControlRequestId } : {}),
         resolve: resolve as (v: unknown) => void,
         reject,
         timer,

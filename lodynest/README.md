@@ -1,6 +1,6 @@
 # LodyNest
 
-**LodyNest** (`lodynest/`) is the self-hosted cloud hub and upstream-compatible client companion subtree inside the `LodyNest` fork of [Lody](..) (`v0.121.0` / `1ce44fcaf`).
+**LodyNest** (`lodynest/`) is the self-hosted cloud hub and upstream-compatible client companion subtree inside the `LodyNest` fork of [Lody](..) (`v0.122.0-nightly.3` / `e64a1b7a9`).
 
 > **CLI install & Mesh networking:** See **[docs/cli-install.md](./docs/cli-install.md)** ([简体中文](./docs/cli-install.zh-CN.md)) and [`scripts/install.sh`](./scripts/install.sh).
 
@@ -11,7 +11,7 @@ It provides full multi-device collaboration, zero-knowledge E2EE sync & recovery
 - **Mesh Networking (`packages/mesh-core`, `mesh-transport`, `mesh-daemon`)**: Built-in peer-to-peer and encrypted WebSocket relay networking on `TCP 8787` backed by `node:sqlite`, keeping local `lw_*` workspaces in place without a separate database. Supports personal device pairing (`lodynest://pair/v1` links and 8-character LAN SPAKE2 codes), headless server hosts (`--role headless-host`), and Team Centers with invites, owner-signed workspace/session sharing (`MeshGrant`), and optional `--relay-only` routing. See [docs/cli-install.md](./docs/cli-install.md#4-mesh-networking-port-8787).
 - **Zero-Domain / Arbitrary Public Port Entry (`https://<public-ip>:8443`)**: Single-origin HTTPS reverse proxy unifying Convex RPC/WS, Better Auth & HTTP Actions, Loro Durable Streams, Blob/Attachment storage, Tailscale preview proxy, and Web SPA on ONE port.
 - **Zero-MITM Private PKI (`@lodynest/pki`)**: Pure Node `node:crypto` ECDSA P-256 10-year Private Root CA + multi-SAN Leaf certificates (IPv4, IPv6, Tailscale IP, MagicDNS, optional domain) with out-of-band SPKI SHA-256 fingerprint pinning via `lodynest://v1?url=...&ca=...` Bootstrap URIs and `/bootstrap` trust downloads (`.crt` + Apple `.mobileconfig`).
-- **100% Upstream CloudApi Compatibility (`packages/convex-backend`)**: Implements all **32/32 namespaces (188/188 functions)** of upstream `@lody/cloud-api` including full M2 E2EE (ledger, key mailbox, epoch staging, join/account/auto/member/machine pairing, machine sharing CAS, recovery vault, security events), P0 core, P1 collab (usage, prompt shortcuts, session sharing), `nativeEngine` switch, cloudMachines stub, and invite-only email/password Better Auth.
+- **100% Upstream CloudApi Compatibility (`packages/convex-backend`)**: Implements all **31/31 namespaces (189/189 functions)** of upstream `@lody/cloud-api` including full M2 E2EE (ledger, key mailbox, epoch staging, join/account/auto/member/machine pairing with 30-minute offers, machine sharing CAS, recovery vault, security events), P0 core (including `machines.deregisterMachineFromCliToken` for `lody uninstall --remove-from-account`), P1 collab (usage with `unpricedModels` tracking, prompt shortcuts, session sharing), `nativeEngine` switch, `cloudMachines` stub (incl. `reportWakeClientMilestone`), and invite-only email/password Better Auth.
 - **SQLite-First Zero-External-DB Architecture**: Embedded WAL `node:sqlite` Durable Streams (`@lodynest/streams-gateway`) with LSCE v2 + Content v0 Ed25519 E2EE admission, disk-backed Blob/Attachment edge (`@lodynest/blob-edge`), and managed `convex-local-backend` SQLite runtime — no external Postgres, Redis, S3, or mandatory Docker.
 - **Tailscale Hybrid Mesh (`@lodynest/tailscale-bridge`)**: Dynamic Leaf SAN cert sync (preserving pinned Root CA SPKI), SSRF-guarded authenticated `/preview-proxy/:machineId/:token/*` replacing `cloudflared`, and optional self-hosted `derper` strictly enforcing `--verify-clients`.
 - **Universal Host Mode (Any LodyNest Can Be a Server — GUI or Terminal)**:
@@ -97,7 +97,7 @@ Dedicated zero-conflict workflows live in `.github/workflows/lodynest-ci.yml` an
 ## Upstream Sync & Verification
 
 ```bash
-# Verify all 5 upstream contract guards (21/21 VITE_* vars, 12 HTTP contracts, patches, 188/188 CloudApi, Web Mesh contracts)
+# Verify all 5 upstream contract guards (21/21 VITE_* vars, 12 HTTP contracts, patches, 189/189 CloudApi, Web Mesh contracts)
 npm run check:upstream-contracts
 
 # Run full unit, TLS pinning, HTTPS gateway, E2EE canary, Tailscale SSRF, desktop CA & daemon tests
@@ -120,7 +120,7 @@ LodyNest/
 │   ├── mesh-daemon/       # Single-port 8787 Center/Peer runtime, SQLite storage, Local CLI IPC bridge & loopback adapter
 │   ├── server/            # Single-origin HTTPS/WS gateway, Convex auth bridge & managed runtime supervisor
 │   ├── cli/               # Unified `lodynest` CLI (`host`, `server`, `cloud`, `mesh`, `team`, `migrate`, pass-through)
-│   └── convex-backend/    # Complete 32/32 namespace (187/187 fn) Convex schema, functions & Better Auth HTTP router
+│   └── convex-backend/    # Complete 31/31 namespace (189/189 fn) Convex schema, functions & Better Auth HTTP router
 ├── apps/
 │   ├── web/               # Thin zero-edit Web SPA shell reusing ../packages/components
 │   └── desktop/           # Thin Electron multi-server launcher with isolated userData & pinned CA verifier

@@ -22,12 +22,27 @@ export function shouldShowLodyNestLocalInterconnectGuide(input: {
 export function buildDaemonInstallCommands(
   options: {
     auth?: string;
+    /** Encoded encrypted-workspace pairing command payload; excludes `auth`. */
+    e2eeOffer?: string;
     channel?: string;
     baseUrl?: string;
   } = {}
 ): { command: string; windowsCommand: string } {
   if (options.auth !== undefined && (!options.auth || /[\x00-\x1f\x7f]/.test(options.auth))) {
     throw new Error('Invalid machine pairing credential');
+  }
+  if (
+    options.e2eeOffer !== undefined &&
+    (options.auth !== undefined || !/^[A-Za-z0-9_-]{1,32768}$/.test(options.e2eeOffer))
+  ) {
+    throw new Error('Invalid encrypted machine pairing command');
+  }
+
+  if (options.e2eeOffer) {
+    return {
+      command: `lodynest machine pair --offer ${shQuote(options.e2eeOffer)}`,
+      windowsCommand: `lodynest machine pair --offer ${psQuote(options.e2eeOffer)}`,
+    };
   }
 
   if (options.auth) {

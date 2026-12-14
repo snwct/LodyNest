@@ -115,6 +115,47 @@ const LOCAL_IPC_TOKEN_HEADER = 'x-lody-local-token';
 const LOCAL_CONTROL_HEADER = 'x-lody-local-control';
 const LOCAL_IPC_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
 
+const SESSION_CONTROL_DEFAULT_TIMEOUT_MS = 30_000;
+const SESSION_CONTROL_BINARY_INSTALL_TIMEOUT_MS = 300_000;
+const SESSION_CONTROL_FILE_SEND_TIMEOUT_MS = 120_000;
+const SESSION_CONTROL_RATE_LIMITS_TIMEOUT_MS = 60_000;
+const SESSION_CONTROL_HISTORY_OPEN_TIMEOUT_MS = 60_000;
+// Matches upstream `ACP_CAPABILITIES_REFRESH_CLIENT_BACKSTOP_MS` (queue wait + 3 npx attempts + margin).
+const SESSION_CONTROL_CAPABILITIES_REFRESH_TIMEOUT_MS = 1_610_000;
+
+/**
+ * Matches upstream `apps/electron/src/main/services/local-session-control-budget.ts` so long-running
+ * control operations (managed runtime download/update, provider model capability refresh, auth, file prep)
+ * are never aborted prematurely at 30 seconds over Local/Mesh/Web bridges.
+ */
+export function resolveMeshSessionControlTimeoutMs(request: Record<string, unknown>): number {
+  const msgType = typeof request.type === 'string' ? request.type : '';
+  switch (msgType) {
+    case 'machine/acp-capabilities-refresh':
+      return SESSION_CONTROL_CAPABILITIES_REFRESH_TIMEOUT_MS;
+    case 'machine/acp-authenticate':
+    case 'machine/acp-binary-install':
+      return SESSION_CONTROL_BINARY_INSTALL_TIMEOUT_MS;
+    case 'session/image-prepare-local':
+    case 'session/attachment-prepare':
+    case 'session/file-send-local':
+      return SESSION_CONTROL_FILE_SEND_TIMEOUT_MS;
+    case 'machine/provider-rate-limits-refresh':
+      return SESSION_CONTROL_RATE_LIMITS_TIMEOUT_MS;
+    case 'session/history-subscription': {
+      const sub =
+        request.subscription && typeof request.subscription === 'object'
+          ? (request.subscription as { action?: unknown })
+          : null;
+      return sub?.action === 'open'
+        ? SESSION_CONTROL_HISTORY_OPEN_TIMEOUT_MS
+        : SESSION_CONTROL_DEFAULT_TIMEOUT_MS;
+    }
+    default:
+      return SESSION_CONTROL_DEFAULT_TIMEOUT_MS;
+  }
+}
+
 function unixSocketHttpRequest(input: {
   socketPath: string;
   token?: string;
@@ -910,7 +951,7 @@ export class UpstreamLocalCliIpcAdapter implements LocalCliHostAdapter {
       isControlEndpoint: true,
       body,
       onChunk: onResponse,
-      timeoutMs: 30_000,
+      timeoutMs: resolveMeshSessionControlTimeoutMs(request),
     });
     if (res.status !== 200 || res.body.ok === false) {
       return {
@@ -1088,6 +1129,16 @@ export function classifySameAccountMachineRpcAction(
   return 'read';
 }
 
+const SAME_ACCOUNT_READ_SESSION_CONTROL_TYPES = new Set([
+  'session/status',
+  'session/live-status',
+  'session/history-read',
+  'session/preview-status',
+  'machine/status',
+  'machine/ping',
+  'machine/dsh-providers',
+  'machine/acp-binary-status',
+]);
 const CROSS_ACCOUNT_READ_SESSION_CONTROL_TYPES = new Set(['session/status']);
 const CROSS_ACCOUNT_EXECUTE_SESSION_CONTROL_TYPES = new Set([
   'session/chat',
@@ -1102,6 +1153,8 @@ const CROSS_ACCOUNT_READ_MACHINE_RPC_METHODS = new Set(['session/history-read', 
 const CROSS_ACCOUNT_HOST_FILES_READ_MACHINE_RPC_METHODS = new Set([
   'file/preview',
   'file/download',
+  'file/download-chunk',
+  'file/list-dir',
   'code-collab/diff',
   'code-collab/get-diff',
   'code-collab/list-files',
@@ -1868,7 +1921,7 @@ export class MeshHostCliSidecar {
 
       let action: RequestedMeshAction;
       if (isSameAccount) {
-        action = msgType === 'session/status' || msgType === 'session/live-status' ? 'read' : 'execute';
+        action = SAME_ACCOUNT_READ_SESSION_CONTROL_TYPES.has(msgType) ? 'read' : 'execute';
       } else {
         if (!sessionId) {
           const err = new Error('Cross-account session control requires an explicit granted sessionId') as Error & {

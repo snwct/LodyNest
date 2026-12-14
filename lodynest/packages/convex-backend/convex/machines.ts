@@ -1,8 +1,17 @@
 import { mutation, query } from './_generated/server';
 import { v } from 'convex/values';
-import { getAuthenticatedUser, requireAuthenticatedUser, resolveCliApiKey } from './lib/session';
+import {
+  getAuthenticatedUser,
+  requireAuthenticatedUser,
+  resolveCliApiKey,
+  sha256Hex,
+} from './lib/session';
+import {
+  buildMachineDeregisterPlan,
+  validateSelfDeregisterCredential,
+} from './lib/machineDeregister';
 
-// --- CloudApi `machines` namespace (9 public functions) ---
+// --- CloudApi `machines` namespace (10 public functions) ---
 
 export const listSessionAccess = query({
   args: { workspaceId: v.string() },
@@ -131,6 +140,124 @@ export const setMachineSharedWithTeam = mutation({
       updatedAt: Date.now(),
     });
     return { success: true as const, sharedWithTeam: args.sharedWithTeam };
+  },
+});
+
+export const deregisterMachineFromCliToken = mutation({
+  args: {
+    machineId: v.string(),
+    cliToken: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const trimmedToken = args.cliToken.trim();
+    const tokenHash = trimmedToken ? await sha256Hex(trimmedToken) : '';
+    const keyRow = tokenHash
+      ? await ctx.db
+          .query('cliApiKeys')
+          .withIndex('by_tokenHash', (q) => q.eq('tokenHash', tokenHash))
+          .first()
+      : null;
+
+    const auth = validateSelfDeregisterCredential({
+      rawToken: args.cliToken,
+      machineId: args.machineId,
+      key: keyRow
+        ? {
+            id: keyRow._id,
+            keyId: keyRow.keyId,
+            userId: keyRow.userId,
+            source: keyRow.source,
+            machineId: keyRow.machineId,
+            workspaceId: keyRow.workspaceId,
+            revokedAt: keyRow.revokedAt,
+          }
+        : null,
+    });
+    if (!auth.ok || !keyRow) {
+      throw new Error('Unauthorized');
+    }
+
+    const [userKeys, machineRows, localProjectRows, sessionAccessRows] = await Promise.all([
+      ctx.db
+        .query('cliApiKeys')
+        .withIndex('by_userId', (q) => q.eq('userId', auth.ownerUserId))
+        .collect(),
+      ctx.db
+        .query('machines')
+        .withIndex('by_machineId', (q) => q.eq('machineId', auth.machineId))
+        .collect(),
+      ctx.db
+        .query('localProjects')
+        .withIndex('by_machineId', (q) => q.eq('machineId', auth.machineId))
+        .collect(),
+      ctx.db
+        .query('machineSessionAccess')
+        .withIndex('by_machineId', (q) => q.eq('machineId', auth.machineId))
+        .collect(),
+    ]);
+
+    const plan = buildMachineDeregisterPlan({
+      authKeyId: keyRow._id,
+      ownerUserId: auth.ownerUserId,
+      machineId: auth.machineId,
+      userKeys: userKeys.map((k) => ({
+        id: k._id,
+        keyId: k.keyId,
+        userId: k.userId,
+        source: k.source,
+        machineId: k.machineId,
+        workspaceId: k.workspaceId,
+        revokedAt: k.revokedAt,
+      })),
+      machineRows: machineRows.map((m) => ({
+        id: m._id,
+        workspaceId: m.workspaceId,
+        machineId: m.machineId,
+        ownerUserId: m.ownerUserId,
+      })),
+      localProjectRows: localProjectRows.map((p) => ({
+        id: p._id,
+        machineId: p.machineId,
+        ownerUserId: p.ownerUserId,
+      })),
+      sessionAccessRows: sessionAccessRows.map((s) => ({
+        id: s._id,
+        machineId: s.machineId,
+        ownerUserId: s.ownerUserId,
+      })),
+    });
+
+    const now = Date.now();
+    const keyById = new Map(userKeys.map((k) => [String(k._id), k]));
+    for (const id of plan.revokeKeyIds) {
+      const target = keyById.get(id);
+      if (target && target.revokedAt === undefined) {
+        await ctx.db.patch(target._id, { revokedAt: now });
+      }
+    }
+
+    const machineById = new Map(machineRows.map((m) => [String(m._id), m]));
+    for (const id of plan.deleteMachineRowIds) {
+      const target = machineById.get(id);
+      if (target) await ctx.db.delete(target._id);
+    }
+
+    const projectById = new Map(localProjectRows.map((p) => [String(p._id), p]));
+    for (const id of plan.deleteLocalProjectRowIds) {
+      const target = projectById.get(id);
+      if (target) await ctx.db.delete(target._id);
+    }
+
+    const accessById = new Map(sessionAccessRows.map((s) => [String(s._id), s]));
+    for (const id of plan.deleteSessionAccessRowIds) {
+      const target = accessById.get(id);
+      if (target) await ctx.db.delete(target._id);
+    }
+
+    return {
+      revokedCredentialCount: plan.revokedCredentialCount,
+      removedWorkspaceCount: plan.removedWorkspaceCount,
+    };
   },
 });
 
